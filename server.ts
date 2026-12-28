@@ -791,7 +791,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const pkGiftIdempotency = new Set<string>();
   let pkSettingsStore: PkSettings = {
     pkEnabled: true,
-    defaultDurationSeconds: 180,
+    defaultDurationSeconds: 300,
     allowedDurations: [60, 120, 180, 300],
     giftPointMultiplier: 1,
     maxGuestsPerTeam: 4,
@@ -6465,6 +6465,20 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   }
 
+  function computeHostWinStreak(hostUid: string): number {
+    let streak = 0;
+    for (const r of pkHistory) {
+      const isA = r.hostA.hostUid === hostUid;
+      const isB = r.hostB.hostUid === hostUid;
+      if (!isA && !isB) continue;
+      if (r.winnerSide === 'draw') break;
+      const won = (isA && r.winnerSide === 'A') || (isB && r.winnerSide === 'B');
+      if (won) streak += 1;
+      else break;
+    }
+    return streak;
+  }
+
   function finalizePkBattle(
     battle: PkBattleRecord,
     nextStatus: 'ended' | 'rejected' | 'cancelled' | 'expired'
@@ -6480,6 +6494,8 @@ export function createApp(options: CreateAppOptions = {}) {
         pkHistory.unshift(JSON.parse(JSON.stringify(battle)) as PkBattleRecord);
         if (pkHistory.length > 500) pkHistory.pop();
       }
+      battle.hostA.winStreak = computeHostWinStreak(battle.hostA.hostUid);
+      battle.hostB.winStreak = computeHostWinStreak(battle.hostB.hostUid);
     } else {
       battle.winnerSide = null;
     }
@@ -6760,6 +6776,7 @@ export function createApp(options: CreateAppOptions = {}) {
         hostName: myStream.hostName,
         hostAvatar: myStream.hostAvatar,
         score: 0,
+        winStreak: computeHostWinStreak(myStream.hostId),
         ready: true,
         guests: (myStream.approvedGuests || []).slice(0, maxG).map((g) => ({
           userId: g.userId,
@@ -6777,6 +6794,7 @@ export function createApp(options: CreateAppOptions = {}) {
         hostName: oppStream.hostName,
         hostAvatar: oppStream.hostAvatar,
         score: 0,
+        winStreak: computeHostWinStreak(oppStream.hostId),
         ready: false,
         guests: (oppStream.approvedGuests || []).slice(0, maxG).map((g) => ({
           userId: g.userId,
@@ -6988,6 +7006,7 @@ export function createApp(options: CreateAppOptions = {}) {
         hostName: myStream.hostName,
         hostAvatar: myStream.hostAvatar,
         score: 0,
+        winStreak: computeHostWinStreak(myStream.hostId),
         ready: true,
         guests: [],
         topContributors: [],
@@ -6999,6 +7018,7 @@ export function createApp(options: CreateAppOptions = {}) {
         hostName: oppStream.hostName,
         hostAvatar: oppStream.hostAvatar,
         score: 0,
+        winStreak: computeHostWinStreak(oppStream.hostId),
         ready: false,
         guests: [],
         topContributors: [],

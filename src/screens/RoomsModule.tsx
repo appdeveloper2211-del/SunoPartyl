@@ -240,10 +240,11 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
   const [newRoomTopic, setNewRoomTopic] = useState('');
   const [newRoomBg, setNewRoomBg] = useState<RoomBackgroundTheme>('Royal');
   const [toast, setToast] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   const notify = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2000);
+    setTimeout(() => setToast(null), msg.length > 50 ? 4500 : 2500);
   };
 
   const handleOpenRoom = async (room: RoomItem) => {
@@ -268,8 +269,10 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCreateError(null);
     const title = newRoomTitle.trim();
     if (!title) {
+      setCreateError('Enter a room title');
       notify('Enter a room title');
       return;
     }
@@ -287,11 +290,12 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
       });
     } catch (err) {
       const msg = err instanceof Error && err.message ? err.message : '';
-      notify(
+      const friendly =
         msg && !msg.startsWith('Failed to create role session')
-          ? `Unable to connect to room server (${msg}). Please try again.`
-          : 'Unable to create room on server. Please check connection and retry.'
-      );
+          ? msg
+          : 'Unable to create room on server. Please check connection and retry.';
+      setCreateError(friendly);
+      notify(friendly);
       return;
     }
 
@@ -318,7 +322,9 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
     }));
 
     if (!roomRes.ok || !roomRes.room) {
-      notify(roomRes.error || 'Unable to create room on server. Please check connection and retry.');
+      const friendly = roomRes.error || 'Unable to create room on server. Please check connection and retry.';
+      setCreateError(friendly);
+      notify(friendly);
       return;
     }
 
@@ -633,7 +639,10 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
               </h2>
               <button
                 type="button"
-                onClick={() => setShowCreateModal(false)}
+                onClick={() => {
+                  setCreateError(null);
+                  setShowCreateModal(false);
+                }}
                 className="w-7 h-7 rounded-full bg-slate-200 dark:bg-white/10 flex items-center justify-center text-slate-900 dark:text-white"
               >
                 <X className="w-4 h-4" />
@@ -742,6 +751,12 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
               />
             </div>
 
+            {createError && (
+              <div className="rounded-xl bg-[#2a070d] border border-[#E50914]/60 px-3 py-2 text-[11px] font-semibold text-red-100 leading-snug break-words">
+                {createError}
+              </div>
+            )}
+
             <button
               type="submit"
               className="w-full h-10 rounded-full vm-gloss-red font-bold text-xs text-white"
@@ -793,7 +808,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
       )}
 
       {toast && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full vm-gloss-gold text-xs font-extrabold shadow-lg whitespace-nowrap">
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100%-24px)] w-fit px-4 py-2 rounded-2xl vm-gloss-gold text-[11px] font-extrabold shadow-lg text-center leading-snug break-words">
           {toast}
         </div>
       )}

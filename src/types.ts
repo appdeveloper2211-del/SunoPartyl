@@ -748,6 +748,7 @@ export interface PkTeamState {
   hostName: string;
   hostAvatar: string;
   score: number;
+  winStreak?: number;
   ready: boolean;
   guests: PkTeamGuest[];
   topContributors: PkContributor[];

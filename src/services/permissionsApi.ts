@@ -343,7 +343,7 @@ function formatBackendFetchError(err: unknown, context: string): string {
     err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw);
   if (isNetworkFailure) {
     const target = BACKEND_BASE || (typeof window !== 'undefined' ? window.location.origin : 'same-origin');
-    return `Backend unreachable at ${target} while ${context}. Verify the Railway service is running, allows this origin via CORS, and VITE_BACKEND_URL is set correctly.`;
+    return `Backend server offline (${target}). Start/redeploy Railway service or update VITE_BACKEND_URL.`;
   }
   return raw || `Network error while ${context}`;
 }

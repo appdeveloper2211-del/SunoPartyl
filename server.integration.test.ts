@@ -1989,6 +1989,7 @@ async function runTests() {
         const cfgRes = await jsonFetch(pkBase, '/api/pk/config');
         assert.equal(cfgRes.status, 200);
         assert.equal(cfgRes.body.settings.pkEnabled, true);
+        assert.equal(cfgRes.body.settings.defaultDurationSeconds, 300, 'Default PK duration is 5 minutes (300s)');
         assert.ok(cfgRes.body.filters.length >= 29, 'All 29 AR filters seeded in catalog');
         const categories = new Set(cfgRes.body.filters.map((f: any) => f.category));
         for (const cat of ['Fun', 'Fantasy', 'Face Effects', 'Seasonal', 'Camera Effects']) {
@@ -2190,6 +2191,8 @@ async function runTests() {
         assert.equal(endRes.status, 200);
         assert.equal(endRes.body.battle.status, 'ended');
         assert.equal(endRes.body.battle.winnerSide, 'A');
+        assert.equal(endRes.body.battle.hostA.winStreak, 1, 'Winner winStreak updated to 1');
+        assert.equal(endRes.body.battle.hostB.winStreak, 0, 'Runner-up winStreak remains 0');
 
         // History stats updated
         const histA = await jsonFetch(pkBase, '/api/pk/history/uid-pk-a');
@@ -2205,6 +2208,7 @@ async function runTests() {
         });
         assert.equal(rematchRes.status, 201);
         assert.equal(rematchRes.body.battle.mode, 'rematch');
+        assert.equal(rematchRes.body.battle.hostA.winStreak, 1, 'Rematch carries real Team A winStreak');
 
         // Admin RBAC checks
         const nonAdminOverview = await jsonFetch(pkBase, '/api/admin/pk/overview', { token: sA.body.token });

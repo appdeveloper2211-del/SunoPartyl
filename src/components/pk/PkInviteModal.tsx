@@ -58,7 +58,7 @@ export const PkInviteSheet: React.FC<PkInviteSheetProps> = ({
       ? settings.allowedDurations
       : [60, 120, 180, 300];
   const [duration, setDuration] = useState<number>(
-    settings?.defaultDurationSeconds || durations[0] || 180
+    settings?.defaultDurationSeconds || 300
   );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [remainingSec, setRemainingSec] = useState(0);

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Gift,
   Heart,
@@ -7,14 +7,15 @@ import {
   Swords,
   Flag,
   X,
-  Trophy,
   UserPlus,
   LogOut,
+  Video,
   VideoOff,
   Crown,
-  BarChart3,
+  Clock,
+  User,
 } from 'lucide-react';
-import type { PkBattleRecord, PkGiftEvent } from '../../types';
+import type { PkBattleRecord, PkContributor, PkGiftEvent } from '../../types';
 import { DEFAULT_AVATAR_SVG } from '../../data/mockData';
 import { GiftArtwork } from '../VidMateBrand';
 
@@ -28,8 +29,10 @@ interface PkBattleStageProps {
   localAvatarFallback: string;
   cameraOn: boolean;
   lastGiftBurst: PkGiftEvent | null;
+  remoteReactionBurst?: { id: number; team: 'A' | 'B'; count: number } | null;
   onSendGiftToTeam: (team: 'A' | 'B', recipientUserId?: string, recipientName?: string) => void;
-  onReactToTeam: (team: 'A' | 'B') => void;
+  onReactToTeam: (team: 'A' | 'B', count?: number) => void;
+  onSyncBattle?: () => void;
   onEndBattle: () => void;
   onReportBattle: () => void;
   onInviteGuest?: () => void;
@@ -38,6 +41,16 @@ interface PkBattleStageProps {
   onToggleSelfGuestMic?: () => void;
   onLeaveGuestSeat?: () => void;
   onAttachGuestVideo?: (guestUserId: string, el: HTMLDivElement | null, isSelf: boolean) => void;
+}
+
+interface FloatingHeartItem {
+  id: number;
+  team: 'A' | 'B';
+  x: number;
+  y: number;
+  rot: number;
+  drift: number;
+  size: number;
 }
 
 export const PkBattleStage: React.FC<PkBattleStageProps> = ({
@@ -50,8 +63,10 @@ export const PkBattleStage: React.FC<PkBattleStageProps> = ({
   localAvatarFallback,
   cameraOn,
   lastGiftBurst,
+  remoteReactionBurst,
   onSendGiftToTeam,
   onReactToTeam,
+  onSyncBattle,
   onEndBattle,
   onReportBattle,
   onInviteGuest,
@@ -61,26 +76,54 @@ export const PkBattleStage: React.FC<PkBattleStageProps> = ({
   onLeaveGuestSeat,
   onAttachGuestVideo,
 }) => {
-  const [remainingSec, setRemainingSec] = useState(battle.durationSeconds);
+  const [remainingSec, setRemainingSec] = useState(battle.durationSeconds || 300);
   const [countdownVal, setCountdownVal] = useState<number | null>(null);
-  const [showRankings, setShowRankings] = useState(false);
-  const [floatingHearts, setFloatingHearts] = useState<
-    Array<{ id: number; team: 'A' | 'B'; left: number }>
-  >([]);
+  const [floatingHearts, setFloatingHearts] = useState<FloatingHeartItem[]>([]);
+  const [localBonusA, setLocalBonusA] = useState(0);
+  const [localBonusB, setLocalBonusB] = useState(0);
+
+  const lastTapRef = useRef<{ team: 'A' | 'B'; time: number; burstActive: boolean }>({
+    team: 'A',
+    time: 0,
+    burstActive: false,
+  });
+  const pendingFlushRef = useRef<{ A: number; B: number }>({ A: 0, B: 0 });
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const zeroSyncedRef = useRef(false);
+  const heartIdRef = useRef(1);
 
   const amStreamA = battle.hostA.streamId === currentStreamId;
   const maxGuests = 4;
 
+  // Reset optimistic reaction deltas whenever server totals advance
+  useEffect(() => {
+    setLocalBonusA(0);
+  }, [battle.reactionsA, battle.id]);
+
+  useEffect(() => {
+    setLocalBonusB(0);
+  }, [battle.reactionsB, battle.id]);
+
+  useEffect(() => {
+    zeroSyncedRef.current = false;
+  }, [battle.id, battle.status]);
+
+  // Synchronized server-anchored countdown timer (05:00 -> 00:00)
   useEffect(() => {
     const updateClock = () => {
       const serverNow = Date.now() + serverOffsetMs;
       if (battle.status === 'countdown' && battle.countdownEndsAt) {
         const cd = Math.ceil((battle.countdownEndsAt - serverNow) / 1000);
         setCountdownVal(cd > 0 ? cd : 0);
-        setRemainingSec(battle.durationSeconds);
+        setRemainingSec(battle.durationSeconds || 300);
       } else if (battle.status === 'active' && battle.endsAt) {
         setCountdownVal(null);
-        setRemainingSec(Math.max(0, Math.ceil((battle.endsAt - serverNow) / 1000)));
+        const left = Math.max(0, Math.ceil((battle.endsAt - serverNow) / 1000));
+        setRemainingSec(left);
+        if (left === 0 && !zeroSyncedRef.current) {
+          zeroSyncedRef.current = true;
+          onSyncBattle?.();
+        }
       } else {
         setCountdownVal(null);
       }
@@ -88,13 +131,100 @@ export const PkBattleStage: React.FC<PkBattleStageProps> = ({
     updateClock();
     const timer = setInterval(updateClock, 250);
     return () => clearInterval(timer);
-  }, [battle.status, battle.countdownEndsAt, battle.endsAt, battle.durationSeconds, serverOffsetMs]);
+  }, [
+    battle.status,
+    battle.countdownEndsAt,
+    battle.endsAt,
+    battle.durationSeconds,
+    serverOffsetMs,
+    onSyncBattle,
+  ]);
 
-  const totalScore = Math.max(1, battle.hostA.score + battle.hostB.score);
+  // Flush batched free double-tap likes to backend
+  const queueReactionFlush = (team: 'A' | 'B') => {
+    pendingFlushRef.current[team] = Math.min(10, pendingFlushRef.current[team] + 1);
+    if (flushTimerRef.current) return;
+    flushTimerRef.current = setTimeout(() => {
+      flushTimerRef.current = null;
+      const sendA = pendingFlushRef.current.A;
+      const sendB = pendingFlushRef.current.B;
+      pendingFlushRef.current = { A: 0, B: 0 };
+      if (sendA > 0) onReactToTeam('A', sendA);
+      if (sendB > 0) onReactToTeam('B', sendB);
+    }, 420);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
+    };
+  }, []);
+
+  const spawnHearts = (team: 'A' | 'B', xPct: number, yPct: number, qty = 2) => {
+    const newItems: FloatingHeartItem[] = Array.from({ length: qty }).map((_, i) => ({
+      id: heartIdRef.current++,
+      team,
+      x: Math.max(8, Math.min(92, xPct + (Math.random() - 0.5) * (i === 0 ? 6 : 22))),
+      y: Math.max(12, Math.min(88, yPct + (Math.random() - 0.5) * 10)),
+      rot: (Math.random() - 0.5) * 32,
+      drift: (Math.random() - 0.5) * 38,
+      size: i === 0 ? 28 + Math.random() * 8 : 18 + Math.random() * 10,
+    }));
+    setFloatingHearts((prev) => [...prev.slice(-18), ...newItems]);
+    const ids = new Set(newItems.map((h) => h.id));
+    setTimeout(() => {
+      setFloatingHearts((prev) => prev.filter((h) => !ids.has(h.id)));
+    }, 980);
+  };
+
+  // Spawn hearts when remote viewers double-tap
+  useEffect(() => {
+    if (!remoteReactionBurst) return;
+    const count = Math.min(3, Math.max(1, remoteReactionBurst.count));
+    spawnHearts(
+      remoteReactionBurst.team,
+      30 + Math.random() * 40,
+      58 + Math.random() * 18,
+      count
+    );
+  }, [remoteReactionBurst?.id]);
+
+  // TikTok-style double-tap & repeated burst tap handler (free — zero coins deducted)
+  const handleVideoPointerUp = (
+    team: 'A' | 'B',
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    if (battle.status !== 'active') return;
+    // Ignore taps directly on action buttons
+    if ((e.target as HTMLElement)?.closest('button')) return;
+
+    const now = Date.now();
+    const prev = lastTapRef.current;
+    const isSameTeam = prev.team === team;
+    const delta = now - prev.time;
+
+    const isDoubleOrBurst =
+      (isSameTeam && delta < 330) || (isSameTeam && prev.burstActive && delta < 580);
+
+    lastTapRef.current = { team, time: now, burstActive: isDoubleOrBurst };
+
+    if (!isDoubleOrBurst) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xPct = rect.width > 0 ? ((e.clientX - rect.left) / rect.width) * 100 : 50;
+    const yPct = rect.height > 0 ? ((e.clientY - rect.top) / rect.height) * 100 : 50;
+
+    spawnHearts(team, xPct, yPct, 2);
+    if (team === 'A') setLocalBonusA((v) => v + 1);
+    else setLocalBonusB((v) => v + 1);
+    queueReactionFlush(team);
+  };
+
+  const totalScore = battle.hostA.score + battle.hostB.score;
   const pctA =
-    battle.hostA.score === 0 && battle.hostB.score === 0
+    totalScore <= 0
       ? 50
-      : Math.max(10, Math.min(90, Math.round((battle.hostA.score / totalScore) * 100)));
+      : Math.max(12, Math.min(88, Math.round((battle.hostA.score / totalScore) * 100)));
   const pctB = 100 - pctA;
 
   const formatTimer = (sec: number) => {
@@ -103,492 +233,530 @@ export const PkBattleStage: React.FC<PkBattleStageProps> = ({
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
-  const triggerHeart = (team: 'A' | 'B') => {
-    const id = Date.now() + Math.random();
-    const left = team === 'A' ? 12 + Math.random() * 26 : 62 + Math.random() * 26;
-    setFloatingHearts((prev) => [...prev.slice(-10), { id, team, left }]);
-    setTimeout(() => {
-      setFloatingHearts((prev) => prev.filter((h) => h.id !== id));
-    }, 1200);
-    onReactToTeam(team);
-  };
+  const reactionsA = (battle.reactionsA || 0) + localBonusA;
+  const reactionsB = (battle.reactionsB || 0) + localBonusB;
 
-  const isGuestMode =
+  const hasGuests =
     battle.mode === 'guest' ||
     battle.hostA.guests.length > 0 ||
     battle.hostB.guests.length > 0;
 
+  const renderTopGifterSlot = (
+    contributor: PkContributor | undefined,
+    rank: 1 | 2 | 3,
+    team: 'A' | 'B'
+  ) => {
+    const crownColor =
+      rank === 1 ? 'text-[#FFE047]' : rank === 2 ? 'text-[#E2E8F0]' : 'text-[#F59E6C]';
+    const ringClass =
+      rank === 1
+        ? team === 'A'
+          ? 'border-[#F5B82E]'
+          : 'border-[#38BDF8]'
+        : rank === 2
+        ? team === 'A'
+          ? 'border-[#F472B6]'
+          : 'border-[#7DD3FC]'
+        : 'border-[#D97742]';
+    const badgeClass =
+      rank === 1
+        ? team === 'A'
+          ? 'bg-[#F5B82E] text-[#1a0508]'
+          : 'bg-[#0EA5E9] text-white'
+        : rank === 2
+        ? team === 'A'
+          ? 'bg-[#E2E8F0] text-[#1a0508]'
+          : 'bg-[#38BDF8] text-[#051b2c]'
+        : 'bg-[#EA580C] text-white';
+
+    return (
+      <div
+        key={`${team}-gifter-${rank}`}
+        className="relative flex flex-col items-center shrink-0"
+        title={
+          contributor
+            ? `${contributor.username}: ${contributor.points.toLocaleString()} pts`
+            : `Rank ${rank} Open`
+        }
+      >
+        <Crown
+          className={`w-3.5 h-3.5 -mb-1.5 z-10 fill-current drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] ${crownColor}`}
+        />
+        <div
+          className={`w-9 h-9 rounded-full border-2 overflow-hidden bg-[#2b292c] flex items-center justify-center shadow-md ${ringClass}`}
+        >
+          {contributor ? (
+            <img
+              src={contributor.avatar || DEFAULT_AVATAR_SVG}
+              alt={contributor.username}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <User className="w-5 h-5 text-zinc-500 fill-zinc-500" />
+          )}
+        </div>
+        <span
+          className={`absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full text-[9px] font-black flex items-center justify-center border border-[#0b0205] tabular-nums ${badgeClass}`}
+        >
+          {rank}
+        </span>
+      </div>
+    );
+  };
+
   return (
-    <div className="relative flex-1 flex flex-col bg-[#080205] rounded-2xl overflow-hidden border border-[#F5B82E]/35 shadow-[0_0_32px_rgba(229,9,20,0.22)]">
-      {/* Top Scoreboard & Battle Timer (Sunoparty Dark Red / Black / Gold) */}
-      <div className="relative z-20 px-2.5 pt-2 pb-1.5 space-y-1.5 bg-gradient-to-b from-[#1a0409] via-[#0e0306] to-transparent">
-        <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1.5">
-            <span className="px-2 py-0.5 rounded-md bg-gradient-to-r from-[#E50914] to-[#B91C1C] border border-[#F5B82E]/50 text-[9px] font-black text-[#FFE07D] tracking-wider uppercase">
-              {battle.mode === 'guest' ? 'GUEST PK' : 'PK BATTLE'}
+    <div className="relative flex-1 flex flex-col gap-1.5 bg-[#060204] rounded-2xl px-1.5 pt-2 pb-1.5 overflow-hidden border border-[#FF1E56]/25">
+      {/* 1. TIKTOK-STYLE HORIZONTAL SPLIT PK SCORE BAR + CENTER FLAMING PK CREST */}
+      <div className="relative z-20 pt-2">
+        {/* Horizontal split bar */}
+        <div className="relative h-7 rounded-full overflow-hidden bg-[#0a0407] flex shadow-[0_0_24px_rgba(255,30,86,0.28)] border border-white/10">
+          {/* Team A — Pink/Red */}
+          <div
+            className="h-full bg-gradient-to-r from-[#FF0A54] via-[#FF2B6B] to-[#FF85A1] transition-all duration-500 ease-out flex items-center pl-3 min-w-0"
+            style={{ width: `${pctA}%` }}
+          >
+            <span className="text-[15px] font-black text-white font-mono tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.45)] leading-none">
+              {battle.hostA.score.toLocaleString()}
             </span>
-            <span
-              className={`px-2 py-0.5 rounded-md bg-black/80 border text-[11px] font-mono font-bold tabular-nums ${
-                remainingSec <= 15 && battle.status === 'active'
-                  ? 'border-[#FF3847] text-[#FF6B77] animate-pulse'
-                  : 'border-[#F5B82E]/50 text-[#FFE07D]'
-              }`}
+          </div>
+
+          {/* Team B — Blue/Cyan */}
+          <div
+            className="h-full bg-gradient-to-l from-[#005EFF] via-[#009BFF] to-[#5CE1FF] transition-all duration-500 ease-out flex items-center justify-end pr-3 min-w-0"
+            style={{ width: `${pctB}%` }}
+          >
+            <span className="text-[15px] font-black text-white font-mono tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.45)] leading-none">
+              {battle.hostB.score.toLocaleString()}
+            </span>
+          </div>
+
+          {/* Glowing white clash seam */}
+          <div
+            className="absolute top-0 bottom-0 w-7 -ml-3.5 bg-gradient-to-r from-transparent via-white/95 to-transparent transition-all duration-500 ease-out pointer-events-none"
+            style={{ left: `${pctA}%` }}
+          />
+        </div>
+
+        {/* Center Flaming Winged PK Crest */}
+        <div
+          aria-hidden="true"
+          className="absolute left-1/2 -top-0.5 -translate-x-1/2 z-30 pointer-events-none flex items-center justify-center"
+        >
+          <svg
+            width="86"
+            height="42"
+            viewBox="0 0 86 42"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            className="drop-shadow-[0_2px_10px_rgba(255,40,70,0.85)]"
+          >
+            <defs>
+              <linearGradient id="pkWingL" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#FF1744" />
+                <stop offset="65%" stopColor="#FF5A24" />
+                <stop offset="100%" stopColor="#FFC107" />
+              </linearGradient>
+              <linearGradient id="pkGoldTxt" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#FFF6A3" />
+                <stop offset="50%" stopColor="#FBBF24" />
+                <stop offset="100%" stopColor="#EA580C" />
+              </linearGradient>
+            </defs>
+            {/* Left wing */}
+            <path
+              d="M36 22C24 20 12 13 6 5C12 9 20 11 26 11C18 14 14 15 11 14C17 19 25 22 33 23Z"
+              fill="url(#pkWingL)"
+            />
+            <path
+              d="M36 27C25 26 16 22 10 17C16 20 22 21 29 22L36 27Z"
+              fill="#D90429"
+            />
+            {/* Right wing */}
+            <path
+              d="M50 22C62 20 74 13 80 5C74 9 66 11 60 11C68 14 72 15 75 14C69 19 61 22 53 23Z"
+              fill="url(#pkWingL)"
+            />
+            <path
+              d="M50 27C61 26 70 22 76 17C70 20 64 21 57 22L50 27Z"
+              fill="#D90429"
+            />
+            {/* Center shield flame */}
+            <path
+              d="M43 2L48 11L56 9L52 21L56 29L43 37L30 29L34 21L30 9L38 11L43 2Z"
+              fill="#990018"
+              stroke="#FF4D6D"
+              strokeWidth="1.2"
+            />
+            <text
+              x="43"
+              y="26.5"
+              textAnchor="middle"
+              fill="url(#pkGoldTxt)"
+              fontSize="19"
+              fontWeight="900"
+              fontStyle="italic"
+              letterSpacing="-0.5"
+              stroke="#5C000A"
+              strokeWidth="1"
+              paintOrder="stroke"
             >
+              PK
+            </text>
+          </svg>
+        </div>
+
+        {/* Row beneath score bar: WIN xN | 05:00 | WIN xN */}
+        <div className="mt-1.5 flex items-center justify-between gap-2 px-0.5">
+          <div className="px-2.5 py-0.5 rounded-full bg-[#120408] border border-[#FF1E56]/55 inline-flex items-center gap-1 shadow-sm">
+            <span className="text-[11px] font-black italic text-[#FFE047] tracking-wide">
+              WIN
+            </span>
+            <span className="text-[11px] font-extrabold text-white tabular-nums">
+              ×{battle.hostA.winStreak ?? 0}
+            </span>
+          </div>
+
+          <div
+            className={`px-3.5 py-0.5 rounded-full bg-[#120306] border inline-flex items-center gap-1.5 shadow-[0_0_14px_rgba(255,30,86,0.3)] ${
+              remainingSec <= 15 && battle.status === 'active'
+                ? 'border-[#FF3B5C] text-[#FF6B81] animate-pulse'
+                : 'border-[#FF2B5E]/85 text-white'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5 text-white/90" />
+            <span className="text-xs font-extrabold font-mono tabular-nums tracking-wider">
               {battle.status === 'countdown' ? 'READY' : formatTimer(remainingSec)}
             </span>
           </div>
 
           <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setShowRankings((v) => !v)}
-              aria-label="Toggle PK Rankings"
-              className={`px-2 h-7 rounded-full border text-[10px] font-bold inline-flex items-center gap-1 ${
-                showRankings
-                  ? 'bg-[#F5B82E] border-[#FFE07D] text-[#140409]'
-                  : 'bg-black/70 border-[#F5B82E]/40 text-[#FFE07D]'
-              }`}
-            >
-              <BarChart3 className="w-3 h-3" />
-              <span>Rank</span>
-            </button>
+            <div className="px-2.5 py-0.5 rounded-full bg-[#120408] border border-[#FF1E56]/55 inline-flex items-center gap-1 shadow-sm">
+              <span className="text-[11px] font-black italic text-[#FFE047] tracking-wide">
+                WIN
+              </span>
+              <span className="text-[11px] font-extrabold text-white tabular-nums">
+                ×{battle.hostB.winStreak ?? 0}
+              </span>
+            </div>
             <button
               type="button"
               onClick={onReportBattle}
               aria-label="Report PK Battle"
-              className="w-7 h-7 rounded-full bg-black/70 border border-white/15 flex items-center justify-center text-red-300"
+              className="w-6 h-6 rounded-full bg-black/75 border border-white/15 flex items-center justify-center text-red-300"
             >
-              <Flag className="w-3 h-3" />
+              <Flag className="w-2.5 h-2.5" />
             </button>
             {isHost && (
               <button
                 type="button"
                 onClick={onEndBattle}
-                className="px-2.5 h-7 rounded-full bg-gradient-to-r from-[#B91C1C] to-[#E50914] border border-[#FFE07D]/45 text-[10px] font-bold text-white inline-flex items-center gap-1"
+                aria-label="End PK Battle"
+                className="w-6 h-6 rounded-full bg-[#E50914] border border-white/25 flex items-center justify-center text-white"
               >
                 <X className="w-3 h-3" />
-                <span>End</span>
               </button>
             )}
           </div>
         </div>
-
-        {/* Tug-of-war Crimson vs Gold Progress Bar */}
-        <div className="relative h-7 rounded-full overflow-hidden bg-black border border-[#F5B82E]/55 shadow-[0_0_20px_rgba(229,9,20,0.35)] flex">
-          <div
-            className="h-full bg-gradient-to-r from-[#7f0912] via-[#E50914] to-[#FF4B5C] transition-all duration-300 flex items-center pl-2.5"
-            style={{ width: `${pctA}%` }}
-          >
-            <span className="text-xs font-black text-white font-mono tabular-nums drop-shadow">
-              {battle.hostA.score.toLocaleString()}
-            </span>
-          </div>
-          <div
-            className="h-full bg-gradient-to-l from-[#7a5209] via-[#D99A1B] to-[#FFE07D] transition-all duration-300 flex items-center justify-end pr-2.5"
-            style={{ width: `${pctB}%` }}
-          >
-            <span className="text-xs font-black text-[#1A0904] font-mono tabular-nums drop-shadow">
-              {battle.hostB.score.toLocaleString()}
-            </span>
-          </div>
-          {/* Glowing clash divider */}
-          <div
-            className="absolute top-0 bottom-0 w-1 bg-[#FFF7D6] shadow-[0_0_12px_#FFE07D] transition-all duration-300"
-            style={{ left: `calc(${pctA}% - 2px)` }}
-          />
-        </div>
       </div>
 
-      {/* Side-by-side Dual Team Host Video Feeds */}
-      <div className="relative flex-1 grid grid-cols-2 gap-[2px] bg-gradient-to-r from-[#E50914]/70 via-[#F5B82E]/90 to-[#D99A1B]/70 min-h-[210px]">
-        {/* TEAM A — CRIMSON */}
-        <div className="relative overflow-hidden bg-[#140408] ring-1 ring-inset ring-[#FF3847]/65">
-          <img
-            src={amStreamA ? localAvatarFallback : battle.hostA.hostAvatar || DEFAULT_AVATAR_SVG}
-            alt={battle.hostA.hostName}
-            referrerPolicy="no-referrer"
-            className={`w-full h-full object-cover ${amStreamA && !cameraOn ? 'opacity-20' : ''}`}
-          />
-          {amStreamA && (
-            <div ref={localVideoRef} className="absolute inset-0 pointer-events-none" />
-          )}
-          <div className="absolute inset-0 bg-gradient-to-t from-[#1a0308]/95 via-transparent to-black/40 pointer-events-none" />
+      {/* 2. TWO SIDE-BY-SIDE LIVE VIDEO FEEDS (WITH DOUBLE-TAP HEARTS) */}
+      <div className="relative flex-1 grid grid-cols-2 gap-1.5 min-h-[215px]">
+        {(['A', 'B'] as const).map((side) => {
+          const team = side === 'A' ? battle.hostA : battle.hostB;
+          const isLocalSide = side === 'A' ? amStreamA : !amStreamA;
+          const showCamOffPlaceholder = isLocalSide && !cameraOn;
+          const teamHearts = floatingHearts.filter((h) => h.team === side);
+          const teamReactionCount = side === 'A' ? reactionsA : reactionsB;
 
-          {/* Team A Host Pill */}
-          <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1 z-10">
-            <div className="flex items-center gap-1.5 bg-black/75 border border-[#FF3847]/70 rounded-full pl-0.5 pr-2 py-0.5 min-w-0">
+          return (
+            <div
+              key={side}
+              onPointerUp={(e) => handleVideoPointerUp(side, e)}
+              className="relative rounded-xl overflow-hidden bg-[#121113] border border-[#FF1E56]/80 shadow-[inset_0_0_24px_rgba(0,0,0,0.5)] select-none touch-manipulation cursor-pointer"
+            >
               <img
-                src={battle.hostA.hostAvatar || DEFAULT_AVATAR_SVG}
-                alt={battle.hostA.hostName}
+                src={
+                  isLocalSide
+                    ? localAvatarFallback
+                    : team.hostAvatar || DEFAULT_AVATAR_SVG
+                }
+                alt={team.hostName}
                 referrerPolicy="no-referrer"
-                className="w-5 h-5 rounded-full object-cover border border-[#FF3847]"
+                className={`w-full h-full object-cover pointer-events-none ${
+                  showCamOffPlaceholder ? 'opacity-15' : ''
+                }`}
               />
-              <span className="text-[10px] font-bold text-white truncate max-w-[68px]">
-                {battle.hostA.hostName}
-              </span>
-            </div>
-            <span className="px-1.5 py-0.5 rounded bg-[#E50914] border border-white/25 text-[8px] font-black text-white">
-              TEAM A
-            </span>
-          </div>
-
-          {/* Team A Top Contributors */}
-          <div className="absolute bottom-12 left-2 flex items-center gap-1 z-10">
-            {battle.hostA.topContributors.slice(0, 3).map((c, idx) => (
-              <div key={c.userId} className="relative" title={`${c.username}: ${c.points} pts`}>
-                <img
-                  src={c.avatar || DEFAULT_AVATAR_SVG}
-                  alt={c.username}
-                  referrerPolicy="no-referrer"
-                  className={`w-6 h-6 rounded-full object-cover border ${
-                    idx === 0 ? 'border-[#FFE07D] shadow-[0_0_8px_rgba(245,184,46,0.75)]' : 'border-[#FF4657]/80'
-                  }`}
+              {isLocalSide && (
+                <div
+                  ref={localVideoRef}
+                  className="absolute inset-0 pointer-events-none"
                 />
-                {idx === 0 && (
-                  <Crown className="w-2.5 h-2.5 text-[#FFE07D] absolute -top-1.5 -right-1 drop-shadow" />
-                )}
-              </div>
-            ))}
-          </div>
+              )}
+              {showCamOffPlaceholder && (
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                  <div className="w-14 h-14 rounded-2xl bg-white/10 flex items-center justify-center">
+                    <Video className="w-8 h-8 text-zinc-400" />
+                  </div>
+                </div>
+              )}
 
-          {/* Team A Gift & Heart */}
-          <div className="absolute bottom-2 inset-x-2 flex items-center gap-1.5 z-10">
-            <button
-              type="button"
-              onClick={() => onSendGiftToTeam('A', battle.hostA.hostUid, battle.hostA.hostName)}
-              className="flex-1 min-h-[34px] rounded-xl vm-gloss-red border border-[#FFE07D]/35 text-[10px] font-extrabold text-white inline-flex items-center justify-center gap-1 shadow-lg"
-            >
-              <Gift className="w-3 h-3 text-[#FFE07D]" />
-              <span>Gift A</span>
-            </button>
-            <button
-              type="button"
-              aria-label="Send Heart to Team A"
-              onClick={() => triggerHeart('A')}
-              className="w-9 h-[34px] rounded-xl bg-black/75 border border-[#FF3847]/60 flex items-center justify-center text-[#FF5A67]"
-            >
-              <Heart className="w-3.5 h-3.5 fill-[#E50914]" />
-            </button>
-          </div>
-        </div>
+              <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/35 pointer-events-none" />
 
-        {/* TEAM B — GOLD */}
-        <div className="relative overflow-hidden bg-[#161004] ring-1 ring-inset ring-[#F5B82E]/65">
-          <img
-            src={!amStreamA ? localAvatarFallback : battle.hostB.hostAvatar || DEFAULT_AVATAR_SVG}
-            alt={battle.hostB.hostName}
-            referrerPolicy="no-referrer"
-            className={`w-full h-full object-cover ${!amStreamA && !cameraOn ? 'opacity-20' : ''}`}
-          />
-          {!amStreamA && (
-            <div ref={localVideoRef} className="absolute inset-0 pointer-events-none" />
-          )}
-          <div className="absolute inset-0 bg-gradient-to-t from-[#191103]/95 via-transparent to-black/40 pointer-events-none" />
-
-          {/* Team B Host Pill */}
-          <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1 z-10">
-            <span className="px-1.5 py-0.5 rounded bg-[#F5B82E] border border-[#FFF3C4]/60 text-[8px] font-black text-[#1A0904]">
-              TEAM B
-            </span>
-            <div className="flex items-center gap-1.5 bg-black/75 border border-[#F5B82E]/70 rounded-full pl-2 pr-0.5 py-0.5 min-w-0">
-              <span className="text-[10px] font-bold text-[#FFE07D] truncate max-w-[68px]">
-                {battle.hostB.hostName}
-              </span>
-              <img
-                src={battle.hostB.hostAvatar || DEFAULT_AVATAR_SVG}
-                alt={battle.hostB.hostName}
-                referrerPolicy="no-referrer"
-                className="w-5 h-5 rounded-full object-cover border border-[#F5B82E]"
-              />
-            </div>
-          </div>
-
-          {/* Team B Top Contributors */}
-          <div className="absolute bottom-12 right-2 flex items-center gap-1 z-10">
-            {battle.hostB.topContributors.slice(0, 3).map((c, idx) => (
-              <div key={c.userId} className="relative" title={`${c.username}: ${c.points} pts`}>
+              {/* Compact Host Name Chip */}
+              <div
+                className={`absolute top-1.5 flex items-center gap-1 bg-black/65 border rounded-full py-0.5 z-10 pointer-events-none ${
+                  side === 'A'
+                    ? 'left-1.5 pl-0.5 pr-2 border-[#FF2B6B]/70'
+                    : 'right-1.5 pr-0.5 pl-2 border-[#0EA5E9]/70 flex-row-reverse'
+                }`}
+              >
                 <img
-                  src={c.avatar || DEFAULT_AVATAR_SVG}
-                  alt={c.username}
+                  src={team.hostAvatar || DEFAULT_AVATAR_SVG}
+                  alt={team.hostName}
                   referrerPolicy="no-referrer"
-                  className={`w-6 h-6 rounded-full object-cover border ${
-                    idx === 0 ? 'border-[#FFE07D] shadow-[0_0_8px_rgba(245,184,46,0.75)]' : 'border-[#D99A1B]/80'
-                  }`}
+                  className="w-4 h-4 rounded-full object-cover"
                 />
-                {idx === 0 && (
-                  <Crown className="w-2.5 h-2.5 text-[#FFE07D] absolute -top-1.5 -right-1 drop-shadow" />
-                )}
+                <span className="text-[9px] font-bold text-white truncate max-w-[74px]">
+                  {team.hostName}
+                </span>
               </div>
-            ))}
-          </div>
 
-          {/* Team B Gift & Heart */}
-          <div className="absolute bottom-2 inset-x-2 flex items-center gap-1.5 z-10">
-            <button
-              type="button"
-              aria-label="Send Heart to Team B"
-              onClick={() => triggerHeart('B')}
-              className="w-9 h-[34px] rounded-xl bg-black/75 border border-[#F5B82E]/65 flex items-center justify-center text-[#FFE07D]"
-            >
-              <Heart className="w-3.5 h-3.5 fill-[#F5B82E]" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onSendGiftToTeam('B', battle.hostB.hostUid, battle.hostB.hostName)}
-              className="flex-1 min-h-[34px] rounded-xl vm-gloss-gold text-[10px] font-extrabold text-[#1A0904] inline-flex items-center justify-center gap-1 shadow-lg"
-            >
-              <Gift className="w-3 h-3" />
-              <span>Gift B</span>
-            </button>
-          </div>
-        </div>
+              {/* Compact Live Reaction Count + Gift Button */}
+              <div className="absolute bottom-1.5 inset-x-1.5 flex items-center justify-between gap-1 z-10">
+                <div
+                  className={`px-1.5 py-0.5 rounded-full bg-black/65 border inline-flex items-center gap-1 text-[9px] font-bold tabular-nums pointer-events-none ${
+                    side === 'A'
+                      ? 'border-[#FF2B6B]/60 text-[#FF85A1]'
+                      : 'border-[#0EA5E9]/60 text-[#7DD3FC]'
+                  }`}
+                >
+                  <Heart
+                    className={`w-2.5 h-2.5 fill-current ${
+                      side === 'A' ? 'text-[#FF2B6B]' : 'text-[#38BDF8]'
+                    }`}
+                  />
+                  <span>{teamReactionCount.toLocaleString()}</span>
+                </div>
 
-        {/* Animated Center VS Crest */}
-        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none flex flex-col items-center">
-          <div className="w-12 h-12 rounded-full bg-gradient-to-br from-[#E50914] via-[#120307] to-[#F5B82E] p-[2px] shadow-[0_0_26px_rgba(245,184,46,0.75)]">
-            <div className="w-full h-full rounded-full bg-[#090205] flex items-center justify-center border border-[#FFE07D]/60">
-              <span className="font-display font-black italic text-sm bg-gradient-to-b from-[#FFE07D] to-[#FF3847] bg-clip-text text-transparent tracking-tight">
-                VS
-              </span>
+                <button
+                  type="button"
+                  onClick={() => onSendGiftToTeam(side, team.hostUid, team.hostName)}
+                  aria-label={`Send gift to Team ${side}`}
+                  className={`px-2 py-1 rounded-full text-[9px] font-extrabold inline-flex items-center gap-1 shadow-md ${
+                    side === 'A'
+                      ? 'bg-gradient-to-r from-[#FF0A54] to-[#FF477E] text-white'
+                      : 'bg-gradient-to-r from-[#0077FF] to-[#38BDF8] text-white'
+                  }`}
+                >
+                  <Gift className="w-2.5 h-2.5" />
+                  <span>Gift</span>
+                </button>
+              </div>
+
+              {/* Double-Tap Floating Hearts at Exact Tap Coordinates */}
+              {teamHearts.map((h) => (
+                <div
+                  key={h.id}
+                  style={
+                    {
+                      left: `${h.x}%`,
+                      top: `${h.y}%`,
+                      '--pk-heart-rot': `${h.rot}deg`,
+                      '--pk-heart-drift': `${h.drift}px`,
+                    } as React.CSSProperties
+                  }
+                  className="absolute z-30 pointer-events-none animate-vm-pk-heart"
+                >
+                  <Heart
+                    style={{ width: h.size, height: h.size }}
+                    className={
+                      side === 'A'
+                        ? 'text-[#FF2B6B] fill-[#FF1757] drop-shadow-[0_0_10px_rgba(255,43,107,0.85)]'
+                        : 'text-[#38BDF8] fill-[#0EA5E9] drop-shadow-[0_0_10px_rgba(56,189,248,0.85)]'
+                    }
+                  />
+                </div>
+              ))}
             </div>
-          </div>
-        </div>
+          );
+        })}
 
         {/* Countdown Overlay */}
         {countdownVal !== null && countdownVal >= 0 && (
-          <div className="absolute inset-0 z-30 bg-black/65 backdrop-blur-[2px] flex flex-col items-center justify-center pointer-events-none">
-            <div className="text-6xl font-display font-black text-transparent bg-clip-text bg-gradient-to-b from-[#FFE07D] via-[#F5B82E] to-[#E50914] drop-shadow-[0_0_32px_rgba(245,184,46,0.9)] animate-bounce">
+          <div className="absolute inset-0 z-30 rounded-xl bg-black/65 backdrop-blur-[2px] flex flex-col items-center justify-center pointer-events-none">
+            <div className="text-6xl font-display font-black text-transparent bg-clip-text bg-gradient-to-b from-[#FFE07D] via-[#F5B82E] to-[#FF1757] drop-shadow-[0_0_28px_rgba(255,43,107,0.85)] animate-bounce">
               {countdownVal === 0 ? 'GO!' : countdownVal}
             </div>
-            <div className="mt-1 text-xs font-bold tracking-[0.25em] text-[#FFE07D] uppercase inline-flex items-center gap-1.5">
+            <div className="mt-1 text-xs font-bold tracking-[0.22em] text-[#FFE07D] uppercase inline-flex items-center gap-1.5">
               <Swords className="w-3.5 h-3.5 text-[#FF3847]" />
-              <span>Battle Starting</span>
+              <span>5:00 Battle</span>
             </div>
           </div>
         )}
 
-        {/* Animated PK Gift Burst (Sender -> Recipient) */}
+        {/* Animated PK Gift Burst */}
         {lastGiftBurst && (
           <div
             key={lastGiftBurst.id}
-            className={`absolute top-11 z-30 pointer-events-none flex items-center gap-2 px-3 py-1.5 rounded-full border shadow-xl ${
+            className={`absolute top-9 z-30 pointer-events-none flex items-center gap-1.5 px-2.5 py-1 rounded-full border shadow-xl ${
               lastGiftBurst.team === 'A'
-                ? 'left-2 bg-[#23060c]/95 border-[#FF3847]'
-                : 'right-2 bg-[#241805]/95 border-[#F5B82E]'
+                ? 'left-1.5 bg-[#23060c]/95 border-[#FF2B6B]'
+                : 'right-1.5 bg-[#041828]/95 border-[#38BDF8]'
             }`}
           >
-            <GiftArtwork id={lastGiftBurst.giftArt as never} className="w-6 h-6 shrink-0" />
-            <div className="text-[10px] leading-tight text-white">
-              <div className="font-bold truncate max-w-[115px]">
+            <GiftArtwork id={lastGiftBurst.giftArt as never} className="w-5 h-5 shrink-0" />
+            <div className="text-[9px] leading-tight text-white">
+              <div className="font-bold truncate max-w-[100px]">
                 {lastGiftBurst.senderName}
                 {lastGiftBurst.recipientName ? ` → ${lastGiftBurst.recipientName}` : ''}
               </div>
               <div className="text-[#FFE07D] font-black font-mono tabular-nums">
-                {lastGiftBurst.giftName} x{lastGiftBurst.qty} · +{lastGiftBurst.pointsAdded} pts
+                {lastGiftBurst.giftName} x{lastGiftBurst.qty} · +{lastGiftBurst.pointsAdded}
               </div>
             </div>
           </div>
         )}
-
-        {/* Floating Reaction Hearts */}
-        {floatingHearts.map((h) => (
-          <Heart
-            key={h.id}
-            style={{ left: `${h.left}%` }}
-            className={`absolute bottom-14 w-5 h-5 z-20 pointer-events-none animate-ping ${
-              h.team === 'A'
-                ? 'text-[#FF4657] fill-[#E50914]'
-                : 'text-[#FFE07D] fill-[#F5B82E]'
-            }`}
-          />
-        ))}
       </div>
 
-      {/* Expandable Contribution Rankings & Recent Gifts Panel */}
-      {showRankings && (
-        <div className="relative z-25 bg-[#120408]/98 border-t border-[#F5B82E]/45 px-2.5 py-2.5 space-y-2 max-h-40 overflow-y-auto no-scrollbar">
-          <div className="grid grid-cols-2 gap-2.5">
-            {[battle.hostA, battle.hostB].map((team) => (
-              <div key={`rank-${team.side}`} className="space-y-1">
-                <div
-                  className={`text-[10px] font-black uppercase tracking-wider flex items-center gap-1 ${
-                    team.side === 'A' ? 'text-[#FF5A67]' : 'text-[#FFE07D]'
-                  }`}
-                >
-                  <Trophy className="w-3 h-3" />
-                  <span>Team {team.side} Top</span>
-                </div>
-                {team.topContributors.length === 0 ? (
-                  <div className="text-[10px] text-zinc-500">No gifts yet</div>
-                ) : (
-                  team.topContributors.slice(0, 4).map((c, idx) => (
-                    <div
-                      key={c.userId}
-                      className="flex items-center justify-between gap-1 text-[10px] bg-white/[0.04] rounded-lg px-1.5 py-1"
-                    >
-                      <span className="truncate text-zinc-100">
-                        <span className="text-[#F5B82E] font-bold mr-1">#{idx + 1}</span>
-                        {c.username}
-                      </span>
-                      <span className="font-mono font-bold text-[#FFE07D] tabular-nums shrink-0">
-                        {c.points.toLocaleString()}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-            ))}
+      {/* 3. TOP GIFTERS BAR DIRECTLY BELOW BOTH VIDEO FEEDS */}
+      <div className="relative z-20 rounded-full bg-gradient-to-r from-[#28060e] via-[#100306] to-[#28060e] border border-[#FF1E56]/70 px-2.5 py-2 flex items-center justify-between gap-1 shadow-[0_0_20px_rgba(255,30,86,0.2)]">
+        {/* Team A Top 3 Gifters */}
+        <div className="flex items-center gap-1.5">
+          {([1, 2, 3] as const).map((rank) =>
+            renderTopGifterSlot(battle.hostA.topContributors[rank - 1], rank, 'A')
+          )}
+        </div>
+
+        {/* Center Label */}
+        <div className="flex items-center gap-1 px-0.5 shrink-0">
+          <div className="hidden sm:flex flex-col gap-0.5">
+            <span className="block w-3 h-[2px] rounded-full bg-[#FF1E56]" />
+            <span className="block w-2 h-[2px] rounded-full bg-[#FF1E56]/75 ml-1" />
+          </div>
+          <span className="text-[10px] font-black italic text-white tracking-tight whitespace-nowrap">
+            Top Gifters
+          </span>
+          <div className="hidden sm:flex flex-col gap-0.5">
+            <span className="block w-3 h-[2px] rounded-full bg-[#FF1E56]" />
+            <span className="block w-2 h-[2px] rounded-full bg-[#FF1E56]/75" />
           </div>
         </div>
-      )}
 
-      {/* Multi-Guest Responsive Participant Grid (1 Host + up to 4 Guests per Team) */}
-      {(isGuestMode || isHost) && (
-        <div className="relative z-20 grid grid-cols-2 gap-[2px] bg-[#0b0205] border-t border-[#F5B82E]/35 px-1.5 py-1.5">
+        {/* Team B Top 3 Gifters */}
+        <div className="flex items-center gap-1.5">
+          {([1, 2, 3] as const).map((rank) =>
+            renderTopGifterSlot(battle.hostB.topContributors[rank - 1], rank, 'B')
+          )}
+        </div>
+      </div>
+
+      {/* Conditional Multi-Guest Strip (only visible during Guest PK or when guests are on stage) */}
+      {hasGuests && (
+        <div className="relative z-20 grid grid-cols-2 gap-1.5 px-0.5 pt-0.5">
           {[battle.hostA, battle.hostB].map((team) => {
             const isOwnSide = team.streamId === currentStreamId;
             const isTeamA = team.side === 'A';
             return (
-              <div key={team.side} className="space-y-1">
-                <div className="flex items-center justify-between px-1 text-[9px] font-bold">
-                  <span className={isTeamA ? 'text-[#FF6B77]' : 'text-[#FFE07D]'}>
-                    Team {team.side} ({team.guests.length}/{maxGuests})
-                  </span>
-                  {isHost && isOwnSide && team.guests.length < maxGuests && onInviteGuest && (
-                    <button
-                      type="button"
-                      onClick={onInviteGuest}
-                      className="text-[#FFE07D] hover:text-white inline-flex items-center gap-0.5"
-                    >
-                      <UserPlus className="w-2.5 h-2.5" />
-                      <span>Invite</span>
-                    </button>
-                  )}
-                </div>
-                <div className="grid grid-cols-4 gap-1">
-                  {Array.from({ length: maxGuests }).map((_, idx) => {
-                    const g = team.guests[idx];
-                    if (!g) {
-                      return (
-                        <button
-                          key={idx}
-                          type="button"
-                          disabled={!(isHost && isOwnSide && onInviteGuest)}
-                          onClick={() => onInviteGuest?.()}
-                          className={`aspect-square rounded-lg bg-white/[0.03] border border-dashed flex flex-col items-center justify-center text-[7px] transition-colors ${
-                            isTeamA
-                              ? 'border-[#FF3847]/35 text-zinc-400 hover:border-[#FF3847]'
-                              : 'border-[#F5B82E]/35 text-zinc-400 hover:border-[#F5B82E]'
-                          } disabled:cursor-default`}
-                        >
-                          {isHost && isOwnSide ? (
-                            <>
-                              <UserPlus className="w-3 h-3 text-[#FFE07D]/70 mb-0.5" />
-                              <span>Invite</span>
-                            </>
-                          ) : (
-                            <span>Open</span>
-                          )}
-                        </button>
-                      );
-                    }
-                    const isSelfGuest = g.userId === currentUserId;
+              <div key={team.side} className="grid grid-cols-4 gap-1">
+                {Array.from({ length: maxGuests }).map((_, idx) => {
+                  const g = team.guests[idx];
+                  if (!g) {
                     return (
-                      <div
-                        key={g.userId}
-                        className={`relative aspect-square rounded-lg overflow-hidden border bg-[#120409] ${
-                          isTeamA ? 'border-[#FF3847]/70' : 'border-[#F5B82E]/70'
+                      <button
+                        key={idx}
+                        type="button"
+                        disabled={!(isHost && isOwnSide && onInviteGuest)}
+                        onClick={() => onInviteGuest?.()}
+                        className={`aspect-square rounded-lg bg-white/[0.03] border border-dashed flex items-center justify-center ${
+                          isTeamA ? 'border-[#FF2B6B]/35' : 'border-[#38BDF8]/35'
                         }`}
                       >
-                        <img
-                          src={g.avatar || DEFAULT_AVATAR_SVG}
-                          alt={g.username}
-                          referrerPolicy="no-referrer"
-                          className={`w-full h-full object-cover ${g.camOn === false ? 'opacity-30' : ''}`}
+                        <UserPlus className="w-3 h-3 text-zinc-500" />
+                      </button>
+                    );
+                  }
+                  const isSelfGuest = g.userId === currentUserId;
+                  return (
+                    <div
+                      key={g.userId}
+                      className={`relative aspect-square rounded-lg overflow-hidden border bg-[#120409] ${
+                        isTeamA ? 'border-[#FF2B6B]/70' : 'border-[#38BDF8]/70'
+                      }`}
+                    >
+                      <img
+                        src={g.avatar || DEFAULT_AVATAR_SVG}
+                        alt={g.username}
+                        referrerPolicy="no-referrer"
+                        className={`w-full h-full object-cover ${g.camOn === false ? 'opacity-30' : ''}`}
+                      />
+                      {isOwnSide && g.camOn !== false && onAttachGuestVideo && (
+                        <div
+                          ref={(el) => onAttachGuestVideo(g.userId, el, isSelfGuest)}
+                          className="absolute inset-0 pointer-events-none"
                         />
-                        {isOwnSide && g.camOn !== false && onAttachGuestVideo && (
-                          <div
-                            ref={(el) => onAttachGuestVideo(g.userId, el, isSelfGuest)}
-                            className="absolute inset-0 pointer-events-none"
-                          />
-                        )}
-                        {g.camOn === false && (
-                          <VideoOff className="w-3 h-3 text-[#FF6B77] absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" />
-                        )}
-
-                        {/* Host Remove or Guest Leave Quick Corner Control */}
-                        {isHost && isOwnSide && onRemoveGuest && (
-                          <button
-                            type="button"
-                            aria-label={`Remove ${g.username}`}
-                            onClick={() => onRemoveGuest(g.userId)}
-                            className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/80 border border-red-400/60 flex items-center justify-center text-red-300 z-10"
-                          >
-                            <X className="w-2.5 h-2.5" />
-                          </button>
-                        )}
-                        {isSelfGuest && !isHost && onLeaveGuestSeat && (
-                          <button
-                            type="button"
-                            aria-label="Leave guest seat"
-                            onClick={onLeaveGuestSeat}
-                            className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/80 border border-[#FFE07D]/60 flex items-center justify-center text-[#FFE07D] z-10"
-                          >
-                            <LogOut className="w-2.5 h-2.5" />
-                          </button>
-                        )}
-
-                        {/* Tap tile to gift this specific guest */}
+                      )}
+                      {g.camOn === false && (
+                        <VideoOff className="w-3 h-3 text-red-300 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" />
+                      )}
+                      {isHost && isOwnSide && onRemoveGuest && (
                         <button
                           type="button"
-                          aria-label={`Send gift to ${g.username}`}
-                          onClick={() => onSendGiftToTeam(team.side, g.userId, g.username)}
-                          className="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-black/70 border border-[#F5B82E]/50 flex items-center justify-center text-[#FFE07D] z-10"
+                          aria-label={`Remove ${g.username}`}
+                          onClick={() => onRemoveGuest(g.userId)}
+                          className="absolute top-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-black/80 flex items-center justify-center text-red-300 z-10"
                         >
-                          <Gift className="w-2.5 h-2.5" />
+                          <X className="w-2.5 h-2.5" />
                         </button>
-
-                        {/* Name + Mic Control Bar */}
-                        <div className="absolute inset-x-0 bottom-0 bg-black/80 px-0.5 py-0.5 flex items-center justify-between gap-0.5 z-10">
-                          <span className="text-[7px] font-semibold text-white truncate">
-                            {isSelfGuest ? 'You' : g.username}
-                          </span>
-                          {isHost && isOwnSide && onToggleOwnGuestMic ? (
-                            <button
-                              type="button"
-                              aria-label={g.muted ? 'Unmute Guest' : 'Mute Guest'}
-                              onClick={() => onToggleOwnGuestMic(g.userId, g.muted)}
-                              className="text-white shrink-0"
-                            >
-                              {g.muted ? (
-                                <MicOff className="w-2.5 h-2.5 text-red-400" />
-                              ) : (
-                                <Mic className="w-2.5 h-2.5 text-[#FFE07D]" />
-                              )}
-                            </button>
-                          ) : isSelfGuest && onToggleSelfGuestMic ? (
-                            <button
-                              type="button"
-                              aria-label={g.muted ? 'Unmute Myself' : 'Mute Myself'}
-                              onClick={onToggleSelfGuestMic}
-                              className="text-white shrink-0"
-                            >
-                              {g.muted ? (
-                                <MicOff className="w-2.5 h-2.5 text-red-400" />
-                              ) : (
-                                <Mic className="w-2.5 h-2.5 text-emerald-300" />
-                              )}
-                            </button>
-                          ) : g.muted ? (
-                            <MicOff className="w-2.5 h-2.5 text-red-400 shrink-0" />
-                          ) : (
-                            <Mic className="w-2.5 h-2.5 text-emerald-300 shrink-0" />
-                          )}
-                        </div>
+                      )}
+                      {isSelfGuest && !isHost && onLeaveGuestSeat && (
+                        <button
+                          type="button"
+                          aria-label="Leave guest seat"
+                          onClick={onLeaveGuestSeat}
+                          className="absolute top-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-black/80 flex items-center justify-center text-[#FFE07D] z-10"
+                        >
+                          <LogOut className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                      <div className="absolute inset-x-0 bottom-0 bg-black/80 px-0.5 py-0.5 flex items-center justify-between gap-0.5 z-10">
+                        <span className="text-[7px] font-semibold text-white truncate">
+                          {isSelfGuest ? 'You' : g.username}
+                        </span>
+                        {isHost && isOwnSide && onToggleOwnGuestMic ? (
+                          <button
+                            type="button"
+                            onClick={() => onToggleOwnGuestMic(g.userId, g.muted)}
+                            className="text-white shrink-0"
+                          >
+                            {g.muted ? (
+                              <MicOff className="w-2.5 h-2.5 text-red-400" />
+                            ) : (
+                              <Mic className="w-2.5 h-2.5 text-[#FFE07D]" />
+                            )}
+                          </button>
+                        ) : isSelfGuest && onToggleSelfGuestMic ? (
+                          <button
+                            type="button"
+                            onClick={onToggleSelfGuestMic}
+                            className="text-white shrink-0"
+                          >
+                            {g.muted ? (
+                              <MicOff className="w-2.5 h-2.5 text-red-400" />
+                            ) : (
+                              <Mic className="w-2.5 h-2.5 text-emerald-300" />
+                            )}
+                          </button>
+                        ) : g.muted ? (
+                          <MicOff className="w-2.5 h-2.5 text-red-400 shrink-0" />
+                        ) : (
+                          <Mic className="w-2.5 h-2.5 text-emerald-300 shrink-0" />
+                        )}
                       </div>
-                    );
-                  })}
-                </div>
+                    </div>
+                  );
+                })}
               </div>
             );
           })}

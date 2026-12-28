@@ -673,7 +673,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
         )}
       </div>
       {feedToast && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full vm-gloss-gold text-xs font-extrabold shadow-lg whitespace-nowrap">
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100%-24px)] w-fit px-4 py-2 rounded-2xl vm-gloss-gold text-[11px] font-extrabold shadow-lg text-center leading-snug break-words">
           {feedToast}
         </div>
       )}
@@ -1076,6 +1076,11 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   const [pkOpponents, setPkOpponents] = useState<PkOpponentCandidate[]>([]);
   const [pkOpponentsLoading, setPkOpponentsLoading] = useState(false);
   const [pkLastGiftBurst, setPkLastGiftBurst] = useState<PkGiftEvent | null>(null);
+  const [pkReactionBurst, setPkReactionBurst] = useState<{
+    id: number;
+    team: 'A' | 'B';
+    count: number;
+  } | null>(null);
   const [pkRematchBusy, setPkRematchBusy] = useState(false);
   const [giftTargetTeam, setGiftTargetTeam] = useState<'A' | 'B'>('A');
   const [giftRecipient, setGiftRecipient] = useState<{ userId: string; name: string } | null>(null);
@@ -1330,6 +1335,16 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
           applyPkRecord(b, serverNow);
           if (data?.giftEvent) {
             setPkLastGiftBurst(data.giftEvent as PkGiftEvent);
+          }
+          if (data?.reaction && typeof data.reaction === 'object') {
+            const r = data.reaction as { team?: 'A' | 'B'; count?: number };
+            if (r.team === 'A' || r.team === 'B') {
+              setPkReactionBurst({
+                id: Date.now() + Math.random(),
+                team: r.team,
+                count: Number(r.count || 1),
+              });
+            }
           }
         }
       },
@@ -1900,6 +1915,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             localAvatarFallback={hostAvatar || stream.thumbnail}
             cameraOn={cameraOn}
             lastGiftBurst={pkLastGiftBurst}
+            remoteReactionBurst={pkReactionBurst}
             onSendGiftToTeam={(team, recipientUserId, recipientName) => {
               setGiftTargetTeam(team);
               setGiftRecipient(
@@ -1909,8 +1925,11 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               );
               setActiveSheet('gifts');
             }}
-            onReactToTeam={(team) => {
-              void sendPkReactionApi(pkBattle.id, team, 1);
+            onReactToTeam={(team, count = 1) => {
+              void sendPkReactionApi(pkBattle.id, team, count);
+            }}
+            onSyncBattle={() => {
+              void syncActivePk();
             }}
             onEndBattle={async () => {
               const res = await endPkBattleApi(pkBattle.id);
@@ -3155,7 +3174,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
       )}
 
       {toast && (
-        <div className="absolute top-24 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full vm-gloss-gold text-xs font-extrabold shadow-lg whitespace-nowrap">
+        <div className="absolute top-24 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100%-24px)] w-fit px-4 py-2 rounded-2xl vm-gloss-gold text-[11px] font-extrabold shadow-lg text-center leading-snug break-words">
           {toast}
         </div>
       )}

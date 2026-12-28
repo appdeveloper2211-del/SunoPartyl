@@ -110,7 +110,7 @@ export const PkAdminPanel: React.FC<PkAdminPanelProps> = ({ onClose }) => {
     setBusyId('settings');
     const res = await updateAdminPkSettingsApi({
       pkEnabled: draftSettings.pkEnabled,
-      defaultDurationSeconds: Math.max(30, Number(draftSettings.defaultDurationSeconds || 180)),
+      defaultDurationSeconds: Math.max(30, Number(draftSettings.defaultDurationSeconds || 300)),
       allowedDurations: parsedDurations.length > 0 ? parsedDurations : [180, 300, 600],
       giftPointMultiplier: Math.max(0.1, Number(draftSettings.giftPointMultiplier || 1)),
       maxGuestsPerTeam: Math.min(4, Math.max(1, Number(draftSettings.maxGuestsPerTeam || 4))),
