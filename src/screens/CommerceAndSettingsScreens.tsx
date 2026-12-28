@@ -25,6 +25,7 @@ import {
   Palette,
   Briefcase,
   Building2,
+  Swords,
 } from 'lucide-react';
 import {
   COIN_PACKAGES,
@@ -53,6 +54,7 @@ import {
 import { updatePrivacySettingsInFirestore } from '../services/firebaseDataService';
 import { useTheme } from '../theme/ThemeContext';
 import { getThemeDefinition, VIDMATE_THEMES } from '../theme/themes';
+import { PkAdminPanel } from '../components/PkAdminPanel';
 
 const VALID_ARTS = new Set<GiftArtId>(['rose', 'car', 'castle', 'wings', 'lion', 'heart', 'box']);
 
@@ -740,7 +742,10 @@ export const SettingsScreen: React.FC<{
   const { effectiveTheme, globalTheme, allowPersonalThemes, setPersonalTheme } = useTheme();
   const [activeItem, setActiveItem] = useState<string | null>(null);
   const [showThemePicker, setShowThemePicker] = useState(false);
+  const [showPkAdmin, setShowPkAdmin] = useState(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
+  const isSuperAdmin =
+    (auth.currentUser?.email || '').toLowerCase() === 'appdeveloper2211@gmail.com';
   const [toggles, setToggles] = useState<Record<string, boolean>>({
     twoFactor: true,
     privateAccount: false,
@@ -857,6 +862,29 @@ export const SettingsScreen: React.FC<{
           </button>
         </div>
 
+        {isSuperAdmin && (
+          <button
+            type="button"
+            onClick={() => setShowPkAdmin(true)}
+            className="w-full rounded-2xl px-4 py-3 flex items-center justify-between bg-gradient-to-r from-blue-600/20 to-purple-600/25 border border-purple-500/45 hover:brightness-110 transition-all"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white shrink-0">
+                <Swords className="w-4 h-4" />
+              </div>
+              <div className="text-left">
+                <div className="text-[13px] font-bold text-slate-900 dark:text-white">
+                  Sunoparty Admin: PK & Filters
+                </div>
+                <div className="text-[10px] text-slate-600 dark:text-purple-200/80">
+                  Manage active battles, rules, reports & AR catalog
+                </div>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-purple-400" />
+          </button>
+        )}
+
         {/* App Theme (10 Themes) Picker */}
         <button
           type="button"
@@ -929,6 +957,8 @@ export const SettingsScreen: React.FC<{
           </div>
         </div>
       </div>
+
+      {showPkAdmin && <PkAdminPanel onClose={() => setShowPkAdmin(false)} />}
 
       {/* 10-Theme Picker Modal */}
       {showThemePicker && (

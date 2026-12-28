@@ -17,6 +17,9 @@ import type {
   AdminUserRecord,
   AdminWalletTransaction,
   AppThemeId,
+  ArFilterCategory,
+  ArFilterItem,
+  ArFilterOverlayType,
   CpApplication,
   CpAuditEntry,
   CpCommissionRecord,
@@ -32,6 +35,14 @@ import type {
   GenCProfile,
   GiftItem,
   InboxThread,
+  PkAdminOverviewData,
+  PkBattleMode,
+  PkBattleRecord,
+  PkGiftEvent,
+  PkHistoryStats,
+  PkOpponentCandidate,
+  PkReportRecord,
+  PkSettings,
   ProgramStatus,
   PublicAppSettings,
   ReportRecord,
@@ -52,6 +63,7 @@ export type {
   ServerUserProfile,
 };
 
+const OFFICIAL_FRONTEND_HOSTNAME = 'sunoparty-appdeveloper2211-del.vercel.app';
 const PRODUCTION_RAILWAY_BACKEND_URL = 'https://vidmate-production-6e43fded.up.railway.app';
 
 function resolveBackendBase(): string {
@@ -60,6 +72,9 @@ function resolveBackendBase(): string {
 
   if (typeof window !== 'undefined') {
     const hostname = (window.location?.hostname || '').toLowerCase();
+    const isSunopartyVercel =
+      hostname === OFFICIAL_FRONTEND_HOSTNAME ||
+      /^sunoparty-[a-z0-9-]+-appdeveloper2211-del\.vercel\.app$/i.test(hostname);
     const isVercelVidmate = /^vidmate(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(hostname);
     let isNative = false;
     try {
@@ -67,7 +82,7 @@ function resolveBackendBase(): string {
     } catch {
       isNative = false;
     }
-    if (isVercelVidmate || isNative) {
+    if (isSunopartyVercel || isVercelVidmate || isNative) {
       return PRODUCTION_RAILWAY_BACKEND_URL;
     }
   }
@@ -225,6 +240,9 @@ export interface RealtimeEventHandlers {
   onNotificationsUpdated?: (data: Record<string, unknown>) => void;
   onWalletUpdated?: (data: Record<string, unknown>) => void;
   onProfileUpdated?: (data: Record<string, unknown>) => void;
+  onPkUpdated?: (data: Record<string, unknown>) => void;
+  onPkSettingsUpdated?: (data: Record<string, unknown>) => void;
+  onFiltersUpdated?: (data: Record<string, unknown>) => void;
 }
 
 export function subscribeRealtimeEvents(handlers: RealtimeEventHandlers): () => void {
@@ -257,6 +275,9 @@ export function subscribeRealtimeEvents(handlers: RealtimeEventHandlers): () => 
   const onNotifications = (ev: Event) => handlers.onNotificationsUpdated?.(parseData(ev));
   const onWallet = (ev: Event) => handlers.onWalletUpdated?.(parseData(ev));
   const onProfile = (ev: Event) => handlers.onProfileUpdated?.(parseData(ev));
+  const onPk = (ev: Event) => handlers.onPkUpdated?.(parseData(ev));
+  const onPkSettings = (ev: Event) => handlers.onPkSettingsUpdated?.(parseData(ev));
+  const onFilters = (ev: Event) => handlers.onFiltersUpdated?.(parseData(ev));
 
   es.addEventListener('streams_updated', onStreams);
   es.addEventListener('stream_updated', onStream);
@@ -268,6 +289,9 @@ export function subscribeRealtimeEvents(handlers: RealtimeEventHandlers): () => 
   es.addEventListener('notifications_updated', onNotifications);
   es.addEventListener('wallet_updated', onWallet);
   es.addEventListener('profile_updated', onProfile);
+  es.addEventListener('pk_updated', onPk);
+  es.addEventListener('pk_settings_updated', onPkSettings);
+  es.addEventListener('filters_updated', onFilters);
 
   return () => {
     if (!es) return;
@@ -281,6 +305,9 @@ export function subscribeRealtimeEvents(handlers: RealtimeEventHandlers): () => 
     es.removeEventListener('notifications_updated', onNotifications);
     es.removeEventListener('wallet_updated', onWallet);
     es.removeEventListener('profile_updated', onProfile);
+    es.removeEventListener('pk_updated', onPk);
+    es.removeEventListener('pk_settings_updated', onPkSettings);
+    es.removeEventListener('filters_updated', onFilters);
     es.close();
   };
 }
@@ -2036,4 +2063,309 @@ export async function fetchAdminGenCAuditApi(): Promise<GenCAuditEntry[]> {
   const json = (await safeParseJson<{ entries?: GenCAuditEntry[] }>(res)) || {};
   return Array.isArray(json.entries) ? json.entries : [];
 }
+
+// ==========================================
+// PK BATTLE & AR CAMERA FILTER API CLIENT
+// ==========================================
+
+export async function fetchPkConfigApi(): Promise<{
+  settings: PkSettings | null;
+  filters: ArFilterItem[];
+  serverNow: number;
+}> {
+  try {
+    const res = await fetch(apiUrl('/api/pk/config'));
+    if (!res.ok) return { settings: null, filters: [], serverNow: Date.now() };
+    const json = (await safeParseJson<{
+      settings?: PkSettings;
+      filters?: ArFilterItem[];
+      serverNow?: number;
+    }>(res)) || {};
+    return {
+      settings: json.settings || null,
+      filters: Array.isArray(json.filters) ? json.filters : [],
+      serverNow: Number(json.serverNow || Date.now()),
+    };
+  } catch {
+    return { settings: null, filters: [], serverNow: Date.now() };
+  }
+}
+
+export async function fetchPkOpponentsApi(query = ''): Promise<{
+  opponents: PkOpponentCandidate[];
+  pkEnabled: boolean;
+}> {
+  const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+  const res = await authFetch(`/api/pk/opponents${qs}`);
+  if (!res.ok) return { opponents: [], pkEnabled: true };
+  const json = (await safeParseJson<{ opponents?: PkOpponentCandidate[]; pkEnabled?: boolean }>(res)) || {};
+  return {
+    opponents: Array.isArray(json.opponents) ? json.opponents : [],
+    pkEnabled: json.pkEnabled !== false,
+  };
+}
+
+export async function fetchActivePkBattlesApi(params: {
+  streamId?: string;
+  hostUid?: string;
+} = {}): Promise<{ battles: PkBattleRecord[]; serverNow: number }> {
+  try {
+    const qs = new URLSearchParams();
+    if (params.streamId) qs.set('streamId', params.streamId);
+    if (params.hostUid) qs.set('hostUid', params.hostUid);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await fetch(apiUrl(`/api/pk/battles/active${suffix}`));
+    if (!res.ok) return { battles: [], serverNow: Date.now() };
+    const json = (await safeParseJson<{ battles?: PkBattleRecord[]; serverNow?: number }>(res)) || {};
+    return {
+      battles: Array.isArray(json.battles) ? json.battles : [],
+      serverNow: Number(json.serverNow || Date.now()),
+    };
+  } catch {
+    return { battles: [], serverNow: Date.now() };
+  }
+}
+
+export async function fetchPkBattleApi(id: string): Promise<{
+  battle: PkBattleRecord | null;
+  serverNow: number;
+}> {
+  try {
+    const res = await fetch(apiUrl(`/api/pk/battles/${encodeURIComponent(id)}`));
+    if (!res.ok) return { battle: null, serverNow: Date.now() };
+    const json = (await safeParseJson<{ battle?: PkBattleRecord; serverNow?: number }>(res)) || {};
+    return { battle: json.battle || null, serverNow: Number(json.serverNow || Date.now()) };
+  } catch {
+    return { battle: null, serverNow: Date.now() };
+  }
+}
+
+export async function fetchPkHistoryApi(userId: string): Promise<PkHistoryStats | null> {
+  try {
+    const res = await fetch(apiUrl(`/api/pk/history/${encodeURIComponent(userId)}`));
+    if (!res.ok) return null;
+    const json = (await safeParseJson<{ stats?: PkHistoryStats }>(res)) || {};
+    return json.stats || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function sendPkInviteApi(params: {
+  streamId: string;
+  opponentStreamId: string;
+  mode: PkBattleMode;
+  durationSeconds?: number;
+  rematchOfId?: string;
+}): Promise<{ ok: boolean; error?: string; battle?: PkBattleRecord; serverNow?: number }> {
+  const res = await authFetch('/api/pk/invite', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{
+    error?: string;
+    battle?: PkBattleRecord;
+    serverNow?: number;
+  }>(res)) || {};
+  return { ok: res.ok, error: json.error, battle: json.battle, serverNow: json.serverNow };
+}
+
+export async function respondPkInviteApi(
+  battleId: string,
+  decision: 'accept' | 'reject' | 'cancel'
+): Promise<{ ok: boolean; error?: string; battle?: PkBattleRecord; serverNow?: number }> {
+  const res = await authFetch(`/api/pk/battles/${encodeURIComponent(battleId)}/respond`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision }),
+  });
+  const json = (await safeParseJson<{
+    error?: string;
+    battle?: PkBattleRecord;
+    serverNow?: number;
+  }>(res)) || {};
+  return { ok: res.ok, error: json.error, battle: json.battle, serverNow: json.serverNow };
+}
+
+export async function endPkBattleApi(
+  battleId: string
+): Promise<{ ok: boolean; error?: string; battle?: PkBattleRecord }> {
+  const res = await authFetch(`/api/pk/battles/${encodeURIComponent(battleId)}/end`, {
+    method: 'POST',
+  });
+  const json = (await safeParseJson<{ error?: string; battle?: PkBattleRecord }>(res)) || {};
+  return { ok: res.ok, error: json.error, battle: json.battle };
+}
+
+export async function rematchPkBattleApi(
+  battleId: string
+): Promise<{ ok: boolean; error?: string; battle?: PkBattleRecord; serverNow?: number }> {
+  const res = await authFetch(`/api/pk/battles/${encodeURIComponent(battleId)}/rematch`, {
+    method: 'POST',
+  });
+  const json = (await safeParseJson<{
+    error?: string;
+    battle?: PkBattleRecord;
+    serverNow?: number;
+  }>(res)) || {};
+  return { ok: res.ok, error: json.error, battle: json.battle, serverNow: json.serverNow };
+}
+
+export async function sendPkGiftApi(params: {
+  battleId: string;
+  team: 'A' | 'B';
+  giftId: string;
+  count?: number;
+  idempotencyKey?: string;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  coins?: number;
+  spent?: number;
+  pointsAdded?: number;
+  giftEvent?: PkGiftEvent;
+  battle?: PkBattleRecord;
+  duplicate?: boolean;
+}> {
+  const key = params.idempotencyKey || `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  const res = await authFetch(`/api/pk/battles/${encodeURIComponent(params.battleId)}/gift`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': key,
+    },
+    body: JSON.stringify({
+      team: params.team,
+      giftId: params.giftId,
+      count: params.count || 1,
+      idempotencyKey: key,
+    }),
+  });
+  const json = (await safeParseJson<{
+    error?: string;
+    coins?: number;
+    spent?: number;
+    pointsAdded?: number;
+    giftEvent?: PkGiftEvent;
+    battle?: PkBattleRecord;
+    duplicate?: boolean;
+  }>(res)) || {};
+  return {
+    ok: res.ok,
+    error: json.error,
+    coins: json.coins,
+    spent: json.spent,
+    pointsAdded: json.pointsAdded,
+    giftEvent: json.giftEvent,
+    battle: json.battle,
+    duplicate: json.duplicate,
+  };
+}
+
+export async function sendPkReactionApi(
+  battleId: string,
+  team: 'A' | 'B',
+  count = 1
+): Promise<{ ok: boolean; reactionsA?: number; reactionsB?: number }> {
+  const res = await authFetch(`/api/pk/battles/${encodeURIComponent(battleId)}/reaction`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ team, count }),
+  });
+  const json = (await safeParseJson<{ reactionsA?: number; reactionsB?: number }>(res)) || {};
+  return { ok: res.ok, reactionsA: json.reactionsA, reactionsB: json.reactionsB };
+}
+
+export async function reportPkBattleApi(
+  battleId: string,
+  reason: string
+): Promise<{ ok: boolean; error?: string; report?: PkReportRecord }> {
+  const res = await authFetch(`/api/pk/battles/${encodeURIComponent(battleId)}/report`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason }),
+  });
+  const json = (await safeParseJson<{ error?: string; report?: PkReportRecord }>(res)) || {};
+  return { ok: res.ok, error: json.error, report: json.report };
+}
+
+// Super Admin PK & Filter Catalog APIs
+export async function fetchAdminPkOverviewApi(): Promise<{
+  ok: boolean;
+  error?: string;
+  data?: PkAdminOverviewData;
+}> {
+  const res = await authFetch('/api/admin/pk/overview');
+  const json = await safeParseJson<Partial<PkAdminOverviewData> & { error?: string }>(res);
+  if (!res.ok) return { ok: false, error: json?.error || `Request failed (${res.status})` };
+  return { ok: true, data: json as PkAdminOverviewData };
+}
+
+export async function endAdminPkBattleApi(battleId: string): Promise<{ ok: boolean; error?: string }> {
+  const res = await authFetch(`/api/admin/pk/battles/${encodeURIComponent(battleId)}/end`, {
+    method: 'POST',
+  });
+  const json = (await safeParseJson<{ error?: string }>(res)) || {};
+  return { ok: res.ok, error: json.error };
+}
+
+export async function updateAdminPkSettingsApi(
+  updates: Partial<PkSettings>
+): Promise<{ ok: boolean; error?: string; settings?: PkSettings }> {
+  const res = await authFetch('/api/admin/pk/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  const json = (await safeParseJson<{ error?: string; settings?: PkSettings }>(res)) || {};
+  return { ok: res.ok, error: json.error, settings: json.settings };
+}
+
+export async function resolveAdminPkReportApi(
+  reportId: string,
+  status: 'reviewed' | 'dismissed',
+  note?: string
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await authFetch(`/api/admin/pk/reports/${encodeURIComponent(reportId)}/resolve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status, note }),
+  });
+  const json = (await safeParseJson<{ error?: string }>(res)) || {};
+  return { ok: res.ok, error: json.error };
+}
+
+export async function updateAdminFilterApi(
+  filterId: string,
+  updates: Partial<Pick<ArFilterItem, 'enabled' | 'isPremium' | 'name' | 'description'>>
+): Promise<{ ok: boolean; error?: string; filter?: ArFilterItem }> {
+  const res = await authFetch(`/api/admin/filters/${encodeURIComponent(filterId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  const json = (await safeParseJson<{ error?: string; filter?: ArFilterItem }>(res)) || {};
+  return { ok: res.ok, error: json.error, filter: json.filter };
+}
+
+export async function createAdminFilterApi(params: {
+  name: string;
+  category: ArFilterCategory;
+  overlayType?: ArFilterOverlayType;
+  cssFilter?: string;
+  accentFrom?: string;
+  accentTo?: string;
+  description?: string;
+  isPremium?: boolean;
+}): Promise<{ ok: boolean; error?: string; filter?: ArFilterItem }> {
+  const res = await authFetch('/api/admin/filters', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; filter?: ArFilterItem }>(res)) || {};
+  return { ok: res.ok, error: json.error, filter: json.filter };
+}
+
 

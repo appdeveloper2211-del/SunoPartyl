@@ -21,9 +21,30 @@ import {
   VolumeX,
   Flag,
   Heart,
+  Swords,
+  Sparkles,
+  Share2,
+  SlidersHorizontal,
+  Wand2,
 } from 'lucide-react';
-import { GiftItem, LiveStreamItem, ScreenId, UserProfile } from '../types';
+import {
+  ArFilterItem,
+  GiftItem,
+  LiveStreamItem,
+  PkBattleMode,
+  PkBattleRecord,
+  PkGiftEvent,
+  PkOpponentCandidate,
+  PkSettings,
+  ScreenId,
+  UserProfile,
+} from '../types';
 import { DEFAULT_AVATAR_SVG, STORE_GIFTS } from '../data/mockData';
+import {
+  buildCombinedCssFilter,
+  DEFAULT_AR_FILTERS,
+  type BeautySettings,
+} from '../data/arFilters';
 import {
   CoinIcon,
   GiftArtwork,
@@ -31,20 +52,35 @@ import {
   VerifiedBadge,
   VidMateLogo,
 } from '../components/VidMateBrand';
+import { ArFilterOverlay } from '../components/ArFilterOverlay';
+import { ArFilterSheet } from '../components/ArFilterSheet';
+import { PkIncomingInvitePopup, PkInviteSheet } from '../components/pk/PkInviteModal';
+import { PkBattleStage } from '../components/pk/PkBattleStage';
+import { PkResultModal } from '../components/pk/PkResultModal';
 import {
   CoHostGrants,
   createBackendSession,
   createOwnLiveStreamWithStatus,
   dispatchLiveAction,
   endLiveStreamApi,
+  endPkBattleApi,
   fetchActiveLiveStreamsMeta,
+  fetchActivePkBattlesApi,
   fetchLiveStreamDetailApi,
+  fetchPkConfigApi,
+  fetchPkOpponentsApi,
   heartbeatLiveStreamApi,
   joinLiveStreamWithStatusApi,
   leaveLiveStreamApi,
+  rematchPkBattleApi,
+  reportPkBattleApi,
+  respondPkInviteApi,
   searchRegisteredUsersApi,
   sendBeaconEndLive,
   sendBeaconLeaveLive,
+  sendPkGiftApi,
+  sendPkInviteApi,
+  sendPkReactionApi,
   ServerLiveStream,
   ServerUserProfile,
   submitReportApi,
@@ -63,6 +99,18 @@ import {
   updateLiveSessionFirestore,
 } from '../services/firebaseDataService';
 
+interface PreLiveLaunchConfig {
+  title: string;
+  category: 'Following' | 'Popular';
+  cameraOn: boolean;
+  micOn: boolean;
+  cameraFront: boolean;
+  activeFilter: ArFilterItem | null;
+  beauty: BeautySettings;
+}
+
+const DEFAULT_BEAUTY: BeautySettings = { smooth: 25, glow: 20, warmth: 10 };
+
 interface LiveVideoModuleProps {
   user: UserProfile;
   coins: number;
@@ -72,6 +120,7 @@ interface LiveVideoModuleProps {
   onClearMinimizedSession?: () => void;
   onMinimizeLive?: (stream: LiveStreamItem, isOwnBroadcast: boolean) => void;
   onSpendCoins: (gift: GiftItem, count?: number) => boolean;
+  onCoinsSync?: (coins: number) => void;
   onNavigate: (screen: ScreenId) => void;
   onViewProfile?: (userId: string) => void;
   onImmersiveChange?: (immersive: boolean) => void;
@@ -112,6 +161,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
   onClearMinimizedSession,
   onMinimizeLive,
   onSpendCoins,
+  onCoinsSync,
   onNavigate,
   onViewProfile,
   onImmersiveChange,
@@ -125,6 +175,11 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
   const [activeStream, setActiveStream] = useState<ExtendedLiveStream | null>(null);
   const [ownStream, setOwnStream] = useState<ExtendedLiveStream | null>(null);
   const [feedToast, setFeedToast] = useState<string | null>(null);
+  const [showLiveStart, setShowLiveStart] = useState(false);
+  const [pendingLaunchCfg, setPendingLaunchCfg] = useState<PreLiveLaunchConfig | null>(null);
+  const [catalogFilters, setCatalogFilters] = useState<ArFilterItem[]>(DEFAULT_AR_FILTERS);
+  const [pkSettings, setPkSettings] = useState<PkSettings | null>(null);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
 
   const [sessionRole, setSessionRole] = useState<SystemRole>('VIEWER');
   const [coHostGrants, setCoHostGrants] = useState<CoHostGrants>({
@@ -135,6 +190,19 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     canEditTitle: false,
   });
   const [guestApproved, setGuestApproved] = useState(false);
+
+  const loadConfig = useCallback(async () => {
+    const cfg = await fetchPkConfigApi();
+    if (cfg.filters && cfg.filters.length > 0) {
+      setCatalogFilters(cfg.filters);
+    }
+    if (cfg.settings) {
+      setPkSettings(cfg.settings);
+    }
+    if (cfg.serverNow) {
+      setServerOffsetMs(cfg.serverNow - Date.now());
+    }
+  }, []);
 
   const showFeedToast = (msg: string) => {
     setFeedToast(msg);
@@ -175,6 +243,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
 
   useEffect(() => {
     void loadStreams();
+    void loadConfig();
     const unsubSse = subscribeRealtimeEvents({
       onStreamsUpdated: (data) => {
         if (data?.action === 'ended' && typeof data.streamId === 'string') {
@@ -190,6 +259,20 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
           void loadStreams();
         }
       },
+      onFiltersUpdated: (data) => {
+        if (Array.isArray(data?.filters)) {
+          setCatalogFilters(data.filters as ArFilterItem[]);
+        } else {
+          void loadConfig();
+        }
+      },
+      onPkSettingsUpdated: (data) => {
+        if (data?.settings) {
+          setPkSettings(data.settings as PkSettings);
+        } else {
+          void loadConfig();
+        }
+      },
     });
     const unsubFs = subscribeActiveLiveSessionsFirestore((list) => {
       setFsStreams(list);
@@ -202,12 +285,12 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
       unsubFs();
       clearInterval(timer);
     };
-  }, [activeStream, loadStreams, markStreamEndedLocally]);
+  }, [activeStream, loadStreams, loadConfig, markStreamEndedLocally]);
 
   useEffect(() => {
-    onImmersiveChange?.(Boolean(activeStream));
+    onImmersiveChange?.(Boolean(activeStream || showLiveStart));
     return () => onImmersiveChange?.(false);
-  }, [activeStream, onImmersiveChange]);
+  }, [activeStream, showLiveStart, onImmersiveChange]);
 
   // Restore minimized Live stream cleanly
   useEffect(() => {
@@ -226,8 +309,10 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     onClearExternalStream?.();
   }, [externalActiveStream, onClearExternalStream, effectiveUserId]);
 
-  // Start Host Live Broadcast
-  const handleStartBroadcast = async () => {
+  // Start Host Live Broadcast (invoked from Live Start pre-broadcast preview)
+  const handleStartBroadcast = async (cfg?: PreLiveLaunchConfig) => {
+    const launchTitle = (cfg?.title || `${user.name}'s Live`).trim() || `${user.name}'s Live`;
+    const launchCategory = cfg?.category || categoryTab;
     onClearMinimizedSession?.();
     void agoraService.resumeAudioPlayback();
     await agoraService.leaveAudioRoom();
@@ -252,9 +337,9 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     }
 
     const createRes = await createOwnLiveStreamWithStatus(
-      `${user.name}'s Live`,
-      'Crimson Studio',
-      categoryTab
+      launchTitle,
+      'Sunoparty Live Studio',
+      launchCategory
     ).catch((err) => ({
       ok: false as const,
       status: 0,
@@ -278,10 +363,12 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
       hostName: hostStream.hostName,
       channelName: hostStream.channelName || `live_${hostStream.backendStreamId}`,
       title: hostStream.title,
-      category: categoryTab,
+      category: launchCategory,
       coverUrl: hostStream.avatar,
     });
 
+    setPendingLaunchCfg(cfg || null);
+    setShowLiveStart(false);
     setStreams((prev) => [hostStream, ...prev.filter((s) => s.id !== hostStream.id)]);
     setSessionRole('HOST');
     setGuestApproved(true);
@@ -344,6 +431,18 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     setActiveStream(joinedStream);
   };
 
+  if (showLiveStart && !activeStream) {
+    return (
+      <LiveStartPreviewScreen
+        user={user}
+        initialCategory={categoryTab}
+        filters={catalogFilters}
+        onCancel={() => setShowLiveStart(false)}
+        onStart={handleStartBroadcast}
+      />
+    );
+  }
+
   if (activeStream) {
     return (
       <VideoLiveStage
@@ -352,6 +451,11 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
         user={user}
         coins={coins}
         giftsCatalog={giftsCatalog}
+        initialLaunchConfig={pendingLaunchCfg}
+        catalogFilters={catalogFilters}
+        pkSettings={pkSettings}
+        serverOffsetMs={serverOffsetMs}
+        onServerOffsetChange={setServerOffsetMs}
         sessionRole={sessionRole}
         coHostGrants={coHostGrants}
         guestApproved={guestApproved}
@@ -382,9 +486,11 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
           }
           setActiveStream(null);
           setOwnStream(null);
+          setPendingLaunchCfg(null);
           void loadStreams();
         }}
         onSpendCoins={onSpendCoins}
+        onCoinsSync={onCoinsSync}
         onNavigate={onNavigate}
         onViewProfile={onViewProfile}
       />
@@ -425,7 +531,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
       <header className="px-4 pt-3 pb-2 flex items-center justify-between gap-2 border-b vm-divider">
         <button
           type="button"
-          onClick={() => void handleStartBroadcast()}
+          onClick={() => setShowLiveStart(true)}
           className="px-3 py-1.5 rounded-full vm-gloss-red text-[11px] font-extrabold text-white flex items-center gap-1.5"
         >
           <Radio className="w-3.5 h-3.5" />
@@ -488,7 +594,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => void handleStartBroadcast()}
+              onClick={() => setShowLiveStart(true)}
               className="px-3 py-1 rounded-full vm-gloss-red text-[10px] font-bold text-white"
             >
               Start Your Live
@@ -511,7 +617,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
             </p>
             <button
               type="button"
-              onClick={() => void handleStartBroadcast()}
+              onClick={() => setShowLiveStart(true)}
               className="px-5 py-2 rounded-full vm-gloss-red text-xs font-bold text-white"
             >
               Go Live Now
@@ -575,12 +681,320 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
   );
 };
 
+interface LiveStartPreviewScreenProps {
+  user: UserProfile;
+  initialCategory: 'Following' | 'Popular';
+  filters: ArFilterItem[];
+  onCancel: () => void;
+  onStart: (cfg: PreLiveLaunchConfig) => Promise<void>;
+}
+
+const LiveStartPreviewScreen: React.FC<LiveStartPreviewScreenProps> = ({
+  user,
+  initialCategory,
+  filters,
+  onCancel,
+  onStart,
+}) => {
+  const [title, setTitle] = useState(`${user.name}'s Live`);
+  const [category, setCategory] = useState<'Following' | 'Popular'>(initialCategory);
+  const [cameraOn, setCameraOn] = useState(true);
+  const [micOn, setMicOn] = useState(true);
+  const [cameraFront, setCameraFront] = useState(true);
+  const [permDenied, setPermDenied] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [selectedFilter, setSelectedFilter] = useState<ArFilterItem | null>(null);
+  const [previewFilter, setPreviewFilter] = useState<ArFilterItem | null>(null);
+  const [beauty, setBeauty] = useState<BeautySettings>(DEFAULT_BEAUTY);
+  const [filterSheetTab, setFilterSheetTab] = useState<null | 'filters' | 'beauty'>(null);
+
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const stopPreviewStream = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore track stop error
+        }
+      });
+      streamRef.current = null;
+    }
+    if (previewVideoRef.current) {
+      previewVideoRef.current.srcObject = null;
+    }
+  }, []);
+
+  const startPreviewStream = useCallback(async (front: boolean) => {
+    stopPreviewStream();
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setPermDenied(true);
+      return;
+    }
+    try {
+      const media = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: front ? 'user' : 'environment' },
+        audio: false,
+      });
+      streamRef.current = media;
+      setPermDenied(false);
+      if (previewVideoRef.current) {
+        previewVideoRef.current.srcObject = media;
+        await previewVideoRef.current.play().catch(() => {});
+      }
+    } catch {
+      setPermDenied(true);
+    }
+  }, [stopPreviewStream]);
+
+  useEffect(() => {
+    if (cameraOn) {
+      void startPreviewStream(cameraFront);
+    } else {
+      stopPreviewStream();
+    }
+    return () => {
+      stopPreviewStream();
+    };
+  }, [cameraOn, cameraFront, startPreviewStream, stopPreviewStream]);
+
+  const displayFilter = filterSheetTab ? previewFilter ?? selectedFilter : selectedFilter;
+  const combinedCss = buildCombinedCssFilter(displayFilter, beauty);
+
+  const handleGoLive = async () => {
+    if (starting) return;
+    setStarting(true);
+    // Always release preview camera before Agora opens the hardware device
+    stopPreviewStream();
+    await onStart({
+      title: title.trim() || `${user.name}'s Live`,
+      category,
+      cameraOn,
+      micOn,
+      cameraFront,
+      activeFilter: selectedFilter,
+      beauty,
+    });
+    setStarting(false);
+  };
+
+  return (
+    <div className="relative flex-1 flex flex-col bg-[#060612] overflow-hidden select-none">
+      {/* Live Camera Preview */}
+      <div className="absolute inset-0 z-0 overflow-hidden">
+        {cameraOn && !permDenied ? (
+          <video
+            ref={previewVideoRef}
+            autoPlay
+            muted
+            playsInline
+            style={{ filter: combinedCss !== 'none' ? combinedCss : undefined }}
+            className={`w-full h-full object-cover ${cameraFront ? 'scale-x-[-1]' : ''}`}
+          />
+        ) : (
+          <img
+            src={user.avatar || DEFAULT_AVATAR_SVG}
+            alt={user.name}
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover opacity-50 blur-sm"
+          />
+        )}
+        <ArFilterOverlay
+          filter={displayFilter}
+          beauty={beauty}
+          active={cameraOn && !permDenied}
+          mirrored={cameraFront}
+          videoElRef={previewVideoRef}
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-transparent to-black/90 pointer-events-none" />
+      </div>
+
+      {/* Top Bar */}
+      <header className="relative z-20 px-4 pt-3 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => {
+            stopPreviewStream();
+            onCancel();
+          }}
+          aria-label="Close Live Start"
+          className="w-10 h-10 rounded-full bg-black/55 border border-white/20 flex items-center justify-center text-white"
+        >
+          <X className="w-5 h-5" />
+        </button>
+
+        <div className="px-3 py-1 rounded-full bg-black/55 border border-purple-400/40 text-[11px] font-bold text-white flex items-center gap-1.5">
+          <Radio className="w-3.5 h-3.5 text-blue-400" />
+          <span>Go Live Studio</span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setCameraFront((f) => !f)}
+          aria-label="Flip Camera"
+          className="w-10 h-10 rounded-full bg-black/55 border border-white/20 flex items-center justify-center text-white"
+        >
+          <RefreshCw className="w-4 h-4" />
+        </button>
+      </header>
+
+      {/* Permission Warning */}
+      {permDenied && (
+        <div className="relative z-20 mx-4 mt-4 rounded-2xl bg-amber-950/85 border border-amber-400/50 p-3 text-center space-y-2">
+          <div className="text-xs font-bold text-amber-200">
+            Camera permission required for live preview
+          </div>
+          <button
+            type="button"
+            onClick={() => void startPreviewStream(cameraFront)}
+            className="px-4 h-8 rounded-full bg-amber-500 text-[11px] font-bold text-black"
+          >
+            Allow Camera
+          </button>
+        </div>
+      )}
+
+      {/* Pre-Live Settings Card */}
+      <div className="relative z-20 mt-auto px-4 pb-6 space-y-3">
+        <div className="rounded-3xl bg-black/65 border border-white/15 backdrop-blur-md p-3.5 space-y-3">
+          <div className="flex items-center gap-3">
+            <img
+              src={user.avatar || DEFAULT_AVATAR_SVG}
+              alt={user.name}
+              referrerPolicy="no-referrer"
+              className="w-12 h-12 rounded-2xl object-cover border border-purple-400/60 shrink-0"
+            />
+            <div className="flex-1 min-w-0 space-y-1">
+              <input
+                type="text"
+                maxLength={60}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Add a catchy live title..."
+                className="w-full h-9 rounded-xl bg-white/10 border border-white/15 px-3 text-xs font-semibold text-white placeholder:text-zinc-400"
+              />
+              <div className="flex items-center gap-1.5">
+                {(['Popular', 'Following'] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategory(cat)}
+                    className={`px-2.5 h-6 rounded-full text-[10px] font-bold ${
+                      category === cat
+                        ? 'bg-gradient-to-r from-blue-600 to-purple-600 text-white'
+                        : 'bg-white/10 text-zinc-300'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-4 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setCameraOn((v) => !v)}
+              className="flex flex-col items-center gap-1"
+            >
+              <div className={`w-10 h-10 rounded-full border flex items-center justify-center ${
+                cameraOn ? 'bg-white/10 border-white/25 text-white' : 'bg-rose-600/80 border-rose-300 text-white'
+              }`}>
+                {cameraOn ? <VideoIcon className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
+              </div>
+              <span className="text-[10px] text-zinc-200">{cameraOn ? 'Cam On' : 'Cam Off'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMicOn((v) => !v)}
+              className="flex flex-col items-center gap-1"
+            >
+              <div className={`w-10 h-10 rounded-full border flex items-center justify-center ${
+                micOn ? 'bg-white/10 border-white/25 text-white' : 'bg-rose-600/80 border-rose-300 text-white'
+              }`}>
+                {micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+              </div>
+              <span className="text-[10px] text-zinc-200">{micOn ? 'Mic On' : 'Muted'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFilterSheetTab('beauty')}
+              className="flex flex-col items-center gap-1"
+            >
+              <div className="w-10 h-10 rounded-full bg-purple-600/35 border border-purple-400/50 flex items-center justify-center text-purple-200">
+                <Wand2 className="w-4 h-4" />
+              </div>
+              <span className="text-[10px] text-zinc-200">Beauty</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFilterSheetTab('filters')}
+              className="flex flex-col items-center gap-1"
+            >
+              <div className="w-10 h-10 rounded-full bg-blue-600/35 border border-blue-400/50 flex items-center justify-center text-blue-200">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <span className="text-[10px] text-zinc-200">
+                {selectedFilter ? selectedFilter.name.slice(0, 8) : 'AR Filters'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={starting}
+          onClick={() => void handleGoLive()}
+          className="w-full h-12 rounded-full bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 shadow-[0_0_24px_rgba(99,102,241,0.55)] text-sm font-black tracking-wide text-white flex items-center justify-center gap-2 disabled:opacity-60"
+        >
+          <Radio className="w-4 h-4" />
+          <span>{starting ? 'Starting Live...' : 'Start Live Broadcast'}</span>
+        </button>
+      </div>
+
+      {filterSheetTab && (
+        <ArFilterSheet
+          filters={filters}
+          selectedFilter={selectedFilter}
+          previewFilter={previewFilter}
+          beauty={beauty}
+          cameraOn={cameraOn}
+          cameraPermDenied={permDenied}
+          initialTab={filterSheetTab}
+          onPreviewChange={setPreviewFilter}
+          onApplyFilter={(f) => {
+            setSelectedFilter(f);
+            setPreviewFilter(f);
+          }}
+          onBeautyChange={setBeauty}
+          onFlipCamera={() => setCameraFront((f) => !f)}
+          onClose={() => {
+            setPreviewFilter(selectedFilter);
+            setFilterSheetTab(null);
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
 interface VideoLiveStageProps {
   stream: ExtendedLiveStream;
   isOwnBroadcast: boolean;
   user: UserProfile;
   coins: number;
   giftsCatalog?: GiftItem[];
+  initialLaunchConfig?: PreLiveLaunchConfig | null;
+  catalogFilters: ArFilterItem[];
+  pkSettings: PkSettings | null;
+  serverOffsetMs: number;
+  onServerOffsetChange: (offsetMs: number) => void;
   sessionRole: SystemRole;
   coHostGrants: CoHostGrants;
   guestApproved: boolean;
@@ -593,6 +1007,7 @@ interface VideoLiveStageProps {
   onMinimize: () => void;
   onExit: (endedId?: string) => void;
   onSpendCoins: (gift: GiftItem, count?: number) => boolean;
+  onCoinsSync?: (coins: number) => void;
   onNavigate: (screen: ScreenId) => void;
   onViewProfile?: (userId: string) => void;
 }
@@ -603,6 +1018,11 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   user,
   coins,
   giftsCatalog,
+  initialLaunchConfig,
+  catalogFilters,
+  pkSettings,
+  serverOffsetMs,
+  onServerOffsetChange,
   sessionRole,
   coHostGrants,
   guestApproved,
@@ -611,6 +1031,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   onMinimize,
   onExit,
   onSpendCoins,
+  onCoinsSync,
   onNavigate,
   onViewProfile,
 }) => {
@@ -625,15 +1046,39 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   const [liveTitle, setLiveTitle] = useState(stream.title);
   const [hostName, setHostName] = useState(stream.hostName);
   const [hostAvatar, setHostAvatar] = useState(stream.avatar || DEFAULT_AVATAR_SVG);
-  const [cameraOn, setCameraOn] = useState(true);
-  const [micOn, setMicOn] = useState(true);
+  const [cameraOn, setCameraOn] = useState(initialLaunchConfig?.cameraOn ?? true);
+  const [micOn, setMicOn] = useState(initialLaunchConfig?.micOn ?? true);
   const [hostMicOn, setHostMicOn] = useState(true);
   const [speakerMuted, setSpeakerMuted] = useState(false);
-  const [cameraFront, setCameraFront] = useState(true);
+  const [cameraFront, setCameraFront] = useState(initialLaunchConfig?.cameraFront ?? true);
   const [localPreviewActive, setLocalPreviewActive] = useState(false);
   const [cameraPermDenied, setCameraPermDenied] = useState(false);
   const [guestCamOn, setGuestCamOn] = useState(true);
   const [guestMicOn, setGuestMicOn] = useState(true);
+
+  // AR Filters & Beauty state
+  const [activeFilter, setActiveFilter] = useState<ArFilterItem | null>(
+    initialLaunchConfig?.activeFilter ?? null
+  );
+  const [previewFilter, setPreviewFilter] = useState<ArFilterItem | null>(
+    initialLaunchConfig?.activeFilter ?? null
+  );
+  const [beauty, setBeauty] = useState<BeautySettings>(
+    initialLaunchConfig?.beauty ?? DEFAULT_BEAUTY
+  );
+  const [filterSheetTab, setFilterSheetTab] = useState<null | 'filters' | 'beauty'>(null);
+
+  // PK Battle state
+  const [pkBattle, setPkBattle] = useState<PkBattleRecord | null>(null);
+  const [pkIncomingInvite, setPkIncomingInvite] = useState<PkBattleRecord | null>(null);
+  const [pkResultBattle, setPkResultBattle] = useState<PkBattleRecord | null>(null);
+  const [pkInviteOpen, setPkInviteOpen] = useState(false);
+  const [pkOpponents, setPkOpponents] = useState<PkOpponentCandidate[]>([]);
+  const [pkOpponentsLoading, setPkOpponentsLoading] = useState(false);
+  const [pkLastGiftBurst, setPkLastGiftBurst] = useState<PkGiftEvent | null>(null);
+  const [pkRematchBusy, setPkRematchBusy] = useState(false);
+  const [giftTargetTeam, setGiftTargetTeam] = useState<'A' | 'B'>('A');
+  const [pkReportTargetId, setPkReportTargetId] = useState<string | null>(null);
 
   const liveVideoContainerRef = useRef<HTMLDivElement | null>(null);
   const liveGuestSelfRef = useRef<HTMLDivElement | null>(null);
@@ -672,12 +1117,16 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   const [registeredUsers, setRegisteredUsers] = useState<ServerUserProfile[]>([]);
 
   const [activeSheet, setActiveSheet] = useState<
-    null | 'hostTitle' | 'guests' | 'gifts' | 'hostProfile' | 'confirmEnd' | 'report'
+    null | 'hostTitle' | 'guests' | 'gifts' | 'hostProfile' | 'confirmEnd' | 'report' | 'viewers' | 'liveSettings'
   >(null);
   const [reportReason, setReportReason] = useState('Inappropriate live content');
   const [reportBusy, setReportBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const activeGifts = giftsCatalog && giftsCatalog.length > 0 ? giftsCatalog : STORE_GIFTS;
+  const isPkStageVisible = Boolean(
+    pkBattle && (pkBattle.status === 'countdown' || pkBattle.status === 'active')
+  );
+  const displayedArFilter = filterSheetTab ? previewFilter ?? activeFilter : activeFilter;
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -768,11 +1217,137 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
     guestCamOn,
     isHost,
     isApprovedGuest,
+    isPkStageVisible,
     rtcSnapshot?.remoteCount,
     rtcSnapshot?.hostRemoteVideoActive,
     rtcSnapshot?.status,
     localPreviewActive,
   ]);
+
+  // Apply GPU CSS filter directly onto live video elements whenever filter/beauty changes
+  useEffect(() => {
+    if (!isHost && !isApprovedGuest) return;
+    const css = buildCombinedCssFilter(displayedArFilter, beauty);
+    agoraService.setLiveVideoFilter(css);
+  }, [displayedArFilter, beauty, isHost, isApprovedGuest, cameraOn, isPkStageVisible]);
+
+  // Apply initial camera/mic preferences carried from Live Start preview
+  useEffect(() => {
+    if (!isHost || !initialLaunchConfig) return;
+    if (initialLaunchConfig.cameraOn === false) {
+      void agoraService.setLiveCameraEnabled(false);
+      void dispatchLiveAction(stream.backendStreamId, 'toggle_camera', { enabled: false });
+    }
+    if (initialLaunchConfig.micOn === false) {
+      void agoraService.setLiveMicEnabled(false);
+      void dispatchLiveAction(stream.backendStreamId, 'toggle_mic', { enabled: false });
+    }
+  }, [isHost, initialLaunchConfig, stream.backendStreamId]);
+
+  // Sync PK Battle state (initial fetch + real-time SSE)
+  const applyPkRecord = useCallback(
+    (incoming: PkBattleRecord | null, eventServerNow?: number) => {
+      if (typeof eventServerNow === 'number') {
+        onServerOffsetChange(eventServerNow - Date.now());
+      }
+      if (!incoming) return;
+      const involvesThisStream =
+        incoming.hostA.streamId === stream.backendStreamId ||
+        incoming.hostB.streamId === stream.backendStreamId;
+      if (!involvesThisStream) return;
+
+      if (incoming.status === 'pending') {
+        if (incoming.hostB.streamId === stream.backendStreamId && isHost) {
+          setPkIncomingInvite(incoming);
+        } else if (incoming.hostA.streamId === stream.backendStreamId) {
+          setPkBattle(incoming);
+        }
+        return;
+      }
+
+      if (incoming.status === 'countdown' || incoming.status === 'active') {
+        setPkIncomingInvite(null);
+        setPkInviteOpen(false);
+        setPkResultBattle(null);
+        setPkBattle(incoming);
+        return;
+      }
+
+      if (incoming.status === 'ended') {
+        setPkIncomingInvite((prev) => (prev?.id === incoming.id ? null : prev));
+        setPkBattle((prev) => (prev?.id === incoming.id ? null : prev));
+        setPkResultBattle(incoming);
+        return;
+      }
+
+      if (
+        incoming.status === 'rejected' ||
+        incoming.status === 'cancelled' ||
+        incoming.status === 'expired'
+      ) {
+        setPkIncomingInvite((prev) => (prev?.id === incoming.id ? null : prev));
+        setPkBattle((prev) => {
+          if (prev?.id === incoming.id) {
+            notify(
+              incoming.status === 'rejected'
+                ? 'PK invitation was declined'
+                : incoming.status === 'expired'
+                ? 'PK invitation expired'
+                : 'PK invitation cancelled'
+            );
+            return null;
+          }
+          return prev;
+        });
+      }
+    },
+    [stream.backendStreamId, isHost, onServerOffsetChange]
+  );
+
+  const syncActivePk = useCallback(async () => {
+    const res = await fetchActivePkBattlesApi({ streamId: stream.backendStreamId });
+    if (res.serverNow) {
+      onServerOffsetChange(res.serverNow - Date.now());
+    }
+    const mine = res.battles.find(
+      (b) =>
+        b.hostA.streamId === stream.backendStreamId ||
+        b.hostB.streamId === stream.backendStreamId
+    );
+    if (mine) {
+      applyPkRecord(mine, res.serverNow);
+    }
+  }, [stream.backendStreamId, onServerOffsetChange, applyPkRecord]);
+
+  useEffect(() => {
+    void syncActivePk();
+    const unsubPk = subscribeRealtimeEvents({
+      onPkUpdated: (data) => {
+        const b = data?.battle as PkBattleRecord | undefined;
+        const serverNow = typeof data?.serverNow === 'number' ? data.serverNow : undefined;
+        if (b) {
+          applyPkRecord(b, serverNow);
+          if (data?.giftEvent) {
+            setPkLastGiftBurst(data.giftEvent as PkGiftEvent);
+          }
+        }
+      },
+    });
+    const timer = setInterval(() => void syncActivePk(), 10000);
+    return () => {
+      unsubPk();
+      clearInterval(timer);
+    };
+  }, [syncActivePk, applyPkRecord]);
+
+  const loadPkOpponents = useCallback(async (q = '') => {
+    setPkOpponentsLoading(true);
+    const res = await fetchPkOpponentsApi(q);
+    setPkOpponentsLoading(false);
+    setPkOpponents(
+      res.opponents.filter((o) => o.streamId !== stream.backendStreamId)
+    );
+  }, [stream.backendStreamId]);
 
   // Subscribe to SSE real-time stream updates + fallback poll + 15s heartbeat + reliable viewer leave cleanup
   useEffect(() => {
@@ -926,7 +1501,59 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
     await dispatchLiveAction(stream.backendStreamId, 'comment', { text });
   };
 
-  const handleSendGift = (gift: GiftItem, qty = 1) => {
+  const handleShareLive = async () => {
+    const shareUrl = `${window.location.origin}/?live=${encodeURIComponent(stream.backendStreamId)}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: `${hostName} is live on Sunoparty`,
+          text: liveTitle,
+          url: shareUrl,
+        });
+        return;
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        notify('Live link copied to clipboard');
+      } else {
+        notify(`Share URL: ${shareUrl}`);
+      }
+    } catch {
+      notify('Could not share link right now');
+    }
+  };
+
+  const handleSendGift = async (gift: GiftItem, qty = 1) => {
+    // Active PK battles use strictly server-authoritative, idempotent PK gift scoring (zero double charge!)
+    if (pkBattle && pkBattle.status === 'active') {
+      setActiveSheet(null);
+      const res = await sendPkGiftApi({
+        battleId: pkBattle.id,
+        team: giftTargetTeam,
+        giftId: gift.id,
+        count: qty,
+      });
+      if (!res.ok) {
+        notify(res.error || 'Could not send PK gift');
+        if ((res.error || '').toLowerCase().includes('coin')) {
+          setTimeout(() => onNavigate('wallet'), 700);
+        }
+        return;
+      }
+      if (typeof res.coins === 'number') {
+        onCoinsSync?.(res.coins);
+      }
+      if (res.battle) {
+        setPkBattle(res.battle);
+      }
+      if (res.giftEvent) {
+        setPkLastGiftBurst(res.giftEvent);
+      }
+      setFullScreenGift({ gift, sender: user.name, qty, key: Date.now() });
+      setTimeout(() => setFullScreenGift(null), 2000);
+      return;
+    }
+
     const ok = onSpendCoins(gift, qty);
     if (!ok) {
       notify('Not enough coins — opening Wallet');
@@ -990,8 +1617,8 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
 
   return (
     <div className="relative flex-1 flex flex-col bg-black overflow-hidden select-none">
-      {/* FULL-SCREEN LIVE VIDEO LAYER (Video container stays mounted so toggling Camera Off -> On never loses track) */}
-      <div className="absolute inset-0 z-0 overflow-hidden bg-[#090205]">
+      {/* FULL-SCREEN LIVE VIDEO LAYER (Hidden behind PkBattleStage when dual PK mode is active) */}
+      <div className={`absolute inset-0 z-0 overflow-hidden bg-[#090205] ${isPkStageVisible ? 'opacity-0 pointer-events-none' : ''}`}>
         {showStageFallbackImg && (
           <img
             src={hostAvatar || stream.thumbnail}
@@ -1000,13 +1627,23 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             className={`w-full h-full object-cover ${!cameraFront ? 'scale-x-[-1]' : ''}`}
           />
         )}
-        <div
-          ref={liveVideoContainerRef}
-          className={`absolute inset-0 pointer-events-none transition-opacity duration-200 ${
-            cameraOn ? 'opacity-100' : 'opacity-0'
-          }`}
-        />
-        {!cameraOn && (
+        {!isPkStageVisible && (
+          <div
+            ref={liveVideoContainerRef}
+            className={`absolute inset-0 pointer-events-none transition-opacity duration-200 ${
+              cameraOn ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+        )}
+        {!isPkStageVisible && (isHost || isApprovedGuest) && (
+          <ArFilterOverlay
+            filter={displayedArFilter}
+            beauty={beauty}
+            active={cameraOn}
+            mirrored={cameraFront}
+          />
+        )}
+        {!cameraOn && !isPkStageVisible && (
           <div className="absolute inset-0 bg-[#090205] flex flex-col items-center justify-center gap-2.5 z-10 px-6 text-center">
             <VideoOff className="w-10 h-10 text-[#FF3847]" />
             <span className="text-xs font-semibold text-zinc-300">
@@ -1102,10 +1739,15 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <div className="px-2.5 py-1 rounded-full bg-black/60 border border-white/15 flex items-center gap-1 text-[10px] font-bold text-white font-mono-num">
+            <button
+              type="button"
+              onClick={() => setActiveSheet('viewers')}
+              aria-label="Open Viewer List"
+              className="px-2.5 py-1 rounded-full bg-black/60 border border-white/15 flex items-center gap-1 text-[10px] font-bold text-white font-mono-num hover:border-blue-400/60"
+            >
               <Users className="w-3 h-3 text-zinc-300" />
               <span>{formatCompact(viewerCount)}</span>
-            </div>
+            </button>
 
             {!isHost && (
               <button
@@ -1241,8 +1883,106 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         </div>
       </header>
 
+      {/* DUAL-FEED PK BATTLE STAGE (when battle is countdown or active) */}
+      {isPkStageVisible && pkBattle && (
+        <div className="relative z-15 flex-1 min-h-0 px-2 pt-2">
+          <PkBattleStage
+            battle={pkBattle}
+            serverOffsetMs={serverOffsetMs}
+            currentStreamId={stream.backendStreamId}
+            isHost={isHost}
+            localVideoRef={liveVideoContainerRef}
+            localAvatarFallback={hostAvatar || stream.thumbnail}
+            cameraOn={cameraOn}
+            lastGiftBurst={pkLastGiftBurst}
+            onSendGiftToTeam={(team) => {
+              setGiftTargetTeam(team);
+              setActiveSheet('gifts');
+            }}
+            onReactToTeam={(team) => {
+              void sendPkReactionApi(pkBattle.id, team, 1);
+            }}
+            onEndBattle={async () => {
+              const res = await endPkBattleApi(pkBattle.id);
+              if (!res.ok) notify(res.error || 'Could not end PK battle');
+            }}
+            onReportBattle={() => {
+              setPkReportTargetId(pkBattle.id);
+              setReportReason('Unfair or abusive PK battle');
+              setActiveSheet('report');
+            }}
+            onToggleOwnGuestMic={(guestUserId, currentlyMuted) => {
+              void runServerLiveAction('host_mute_guest', {
+                targetUserId: guestUserId,
+                muted: !currentlyMuted,
+              });
+            }}
+          />
+        </div>
+      )}
+
+      {/* RIGHT FLOATING CONTROLS RAIL (Beauty, AR Filters, Share, Live Settings) */}
+      {!isPkStageVisible && (
+        <div className="absolute right-2.5 bottom-40 z-20 flex flex-col items-center gap-2">
+          {(isHost || isApprovedGuest) && (
+            <>
+              <button
+                type="button"
+                onClick={() => setFilterSheetTab('beauty')}
+                aria-label="Beauty Effects"
+                className="flex flex-col items-center gap-0.5"
+              >
+                <div className="w-10 h-10 rounded-full bg-black/55 border border-purple-400/50 backdrop-blur-sm flex items-center justify-center text-purple-200">
+                  <Wand2 className="w-4 h-4" />
+                </div>
+                <span className="text-[9px] font-semibold text-white drop-shadow">Beauty</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterSheetTab('filters')}
+                aria-label="AR Filters"
+                className="flex flex-col items-center gap-0.5"
+              >
+                <div className={`w-10 h-10 rounded-full border backdrop-blur-sm flex items-center justify-center ${
+                  activeFilter
+                    ? 'bg-gradient-to-br from-blue-600/80 to-purple-600/80 border-blue-300 text-white'
+                    : 'bg-black/55 border-blue-400/50 text-blue-200'
+                }`}>
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <span className="text-[9px] font-semibold text-white drop-shadow">Filters</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleShareLive()}
+            aria-label="Share Live"
+            className="flex flex-col items-center gap-0.5"
+          >
+            <div className="w-10 h-10 rounded-full bg-black/55 border border-white/25 backdrop-blur-sm flex items-center justify-center text-white">
+              <Share2 className="w-4 h-4" />
+            </div>
+            <span className="text-[9px] font-semibold text-white drop-shadow">Share</span>
+          </button>
+          {isHost && (
+            <button
+              type="button"
+              onClick={() => setActiveSheet('liveSettings')}
+              aria-label="Live Settings"
+              className="flex flex-col items-center gap-0.5"
+            >
+              <div className="w-10 h-10 rounded-full bg-black/55 border border-white/25 backdrop-blur-sm flex items-center justify-center text-white">
+                <SlidersHorizontal className="w-4 h-4" />
+              </div>
+              <span className="text-[9px] font-semibold text-white drop-shadow">Settings</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* ACTIVE GUEST VIDEO SLOTS */}
-      {(activeGuests.length > 0 || isApprovedGuest) && (
+      {!isPkStageVisible && (activeGuests.length > 0 || isApprovedGuest) && (
         <div className="relative z-20 self-start ml-3 mt-2 flex flex-col gap-1.5">
           {isApprovedGuest && (
             <div className="w-20 h-24 rounded-xl overflow-hidden border border-emerald-400 bg-black/80 relative">
@@ -1523,18 +2263,29 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         )}
       </form>
 
-      {/* HOST-ONLY CONTROL BAR (Zero controls rendered in Viewer DOM) */}
+      {/* HOST-ONLY CONTROL BAR (PK, Guests, Mic, Cam, Flip, Filters, End) */}
       {isHost && (
-        <div className="relative z-20 px-2 py-2 bg-black/85 border-t border-[#ff3a4a]/40 flex items-center justify-around gap-1">
+        <div className="relative z-20 px-1.5 py-2 bg-black/85 border-t border-purple-500/40 flex items-center justify-around gap-0.5">
           <button
             type="button"
-            onClick={() => setActiveSheet('hostTitle')}
+            onClick={() => {
+              if (pkSettings?.pkEnabled === false) {
+                notify('PK Battles are currently disabled');
+                return;
+              }
+              setPkInviteOpen(true);
+              void loadPkOpponents('');
+            }}
             className="flex flex-col items-center gap-0.5"
           >
-            <div className="w-8 h-8 rounded-full bg-[#1a050b] border border-[#F5B82E]/50 flex items-center justify-center text-[#FFE07D]">
-              <Crown className="w-3.5 h-3.5" />
+            <div className={`w-9 h-9 rounded-full border flex items-center justify-center text-white ${
+              pkBattle
+                ? 'bg-gradient-to-br from-blue-500 to-purple-600 border-amber-300 shadow-[0_0_12px_rgba(99,102,241,0.7)]'
+                : 'bg-gradient-to-br from-blue-600/80 to-purple-600/80 border-blue-300/60'
+            }`}>
+              <Swords className="w-4 h-4" />
             </div>
-            <span className="text-[9px] text-zinc-200">Title</span>
+            <span className="text-[9px] font-bold text-blue-200">PK</span>
           </button>
 
           <button
@@ -1542,8 +2293,8 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             onClick={() => setActiveSheet('guests')}
             className="flex flex-col items-center gap-0.5 relative"
           >
-            <div className="w-8 h-8 rounded-full bg-[#1a050b] border border-[#ff3a4a]/45 flex items-center justify-center text-white">
-              <UserPlus className="w-3.5 h-3.5" />
+            <div className="w-9 h-9 rounded-full bg-[#120b21] border border-white/25 flex items-center justify-center text-white">
+              <UserPlus className="w-4 h-4" />
             </div>
             {guestRequests.length > 0 && (
               <span className="absolute -top-0.5 right-0 px-1 rounded-full bg-[#FF2436] text-[8px] font-bold text-white">
@@ -1567,15 +2318,15 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             className="flex flex-col items-center gap-0.5"
           >
             <div
-              className={`w-8 h-8 rounded-full border flex items-center justify-center ${
+              className={`w-9 h-9 rounded-full border flex items-center justify-center ${
                 micOn
-                  ? 'bg-[#1a050b] border-[#ff3a4a]/45 text-white'
+                  ? 'bg-[#120b21] border-white/25 text-white'
                   : 'vm-gloss-red border-[#FFE07D] text-white'
               }`}
             >
-              {micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+              {micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
             </div>
-            <span className="text-[9px] text-zinc-200">Mic</span>
+            <span className="text-[9px] text-zinc-200">{micOn ? 'Mic' : 'Muted'}</span>
           </button>
 
           <button
@@ -1596,19 +2347,19 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             className="flex flex-col items-center gap-0.5"
           >
             <div
-              className={`w-8 h-8 rounded-full border flex items-center justify-center ${
+              className={`w-9 h-9 rounded-full border flex items-center justify-center ${
                 cameraOn
-                  ? 'bg-[#1a050b] border-[#ff3a4a]/45 text-white'
+                  ? 'bg-[#120b21] border-white/25 text-white'
                   : 'vm-gloss-red border-[#FFE07D] text-white'
               }`}
             >
               {cameraOn ? (
-                <VideoIcon className="w-3.5 h-3.5" />
+                <VideoIcon className="w-4 h-4" />
               ) : (
-                <VideoOff className="w-3.5 h-3.5" />
+                <VideoOff className="w-4 h-4" />
               )}
             </div>
-            <span className="text-[9px] text-zinc-200">{cameraOn ? 'Cam On' : 'Cam Off'}</span>
+            <span className="text-[9px] text-zinc-200">{cameraOn ? 'Cam' : 'Off'}</span>
           </button>
 
           <button
@@ -1621,8 +2372,8 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             }}
             className="flex flex-col items-center gap-0.5"
           >
-            <div className="w-8 h-8 rounded-full bg-[#1a050b] border border-[#ff3a4a]/45 flex items-center justify-center text-white">
-              <RefreshCw className="w-3.5 h-3.5" />
+            <div className="w-9 h-9 rounded-full bg-[#120b21] border border-white/25 flex items-center justify-center text-white">
+              <RefreshCw className="w-4 h-4" />
             </div>
             <span className="text-[9px] text-zinc-200">
               {cameraFront ? 'Front' : 'Rear'}
@@ -1631,11 +2382,26 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
 
           <button
             type="button"
+            onClick={() => setFilterSheetTab('filters')}
+            className="flex flex-col items-center gap-0.5"
+          >
+            <div className={`w-9 h-9 rounded-full border flex items-center justify-center ${
+              activeFilter
+                ? 'bg-purple-600/70 border-purple-300 text-white'
+                : 'bg-[#120b21] border-purple-400/40 text-purple-200'
+            }`}>
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <span className="text-[9px] text-zinc-200">Filters</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveSheet('confirmEnd')}
             className="flex flex-col items-center gap-0.5"
           >
-            <div className="w-8 h-8 rounded-full vm-gloss-red border border-[#FFE07D]/60 flex items-center justify-center text-white">
-              <Radio className="w-3.5 h-3.5" />
+            <div className="w-9 h-9 rounded-full vm-gloss-red border border-[#FFE07D]/60 flex items-center justify-center text-white">
+              <Radio className="w-4 h-4" />
             </div>
             <span className="text-[9px] text-[#FFE07D] font-bold">End</span>
           </button>
@@ -1691,10 +2457,10 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         </div>
       )}
 
-      {/* SEND GIFTS SHEET */}
+      {/* SEND GIFTS SHEET (Supports PK Team A / Team B Targeting) */}
       {activeSheet === 'gifts' && (
         <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
-          <div className="rounded-t-3xl bg-[#110409] border-t border-[#ff3a4a]/60 p-4 space-y-3">
+          <div className="rounded-t-3xl bg-[#0e081a] border-t border-purple-500/60 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-sm font-bold text-white inline-flex items-center gap-2">
                 Send Gift · <CoinIcon className="w-3.5 h-3.5" /> {coins.toLocaleString()}
@@ -1702,17 +2468,43 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveSheet(null)}
-                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
+                className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+            {pkBattle && pkBattle.status === 'active' && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setGiftTargetTeam('A')}
+                  className={`h-9 rounded-full text-[11px] font-bold border truncate px-2 ${
+                    giftTargetTeam === 'A'
+                      ? 'bg-blue-600/85 border-blue-300 text-white'
+                      : 'bg-white/5 border-white/15 text-blue-200'
+                  }`}
+                >
+                  Team A: {pkBattle.hostA.hostName}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGiftTargetTeam('B')}
+                  className={`h-9 rounded-full text-[11px] font-bold border truncate px-2 ${
+                    giftTargetTeam === 'B'
+                      ? 'bg-purple-600/85 border-purple-300 text-white'
+                      : 'bg-white/5 border-white/15 text-purple-200'
+                  }`}
+                >
+                  Team B: {pkBattle.hostB.hostName}
+                </button>
+              </div>
+            )}
             <div className="grid grid-cols-4 gap-2 max-h-56 overflow-y-auto no-scrollbar">
               {activeGifts.map((g) => (
                 <button
                   key={g.id}
                   type="button"
-                  onClick={() => handleSendGift(g, 1)}
+                  onClick={() => void handleSendGift(g, 1)}
                   className="vm-card rounded-xl p-2 flex flex-col items-center gap-1 hover:brightness-125"
                 >
                   <GiftArtwork id={g.art} className="w-9 h-9" />
@@ -1956,16 +2748,144 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         </div>
       )}
 
-      {activeSheet === 'report' && !isHost && (
-        <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-5">
-          <div className="w-full vm-card-gold rounded-3xl p-4 space-y-3">
+      {/* VIEWER LIST SHEET */}
+      {activeSheet === 'viewers' && (
+        <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
+          <div className="max-h-[65%] overflow-y-auto rounded-t-3xl bg-[#0e081a] border-t border-blue-500/45 p-4 space-y-3 no-scrollbar">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-white inline-flex items-center gap-1.5">
-                <Flag className="w-4 h-4 text-[#FF3847]" /> Report Live Stream
+              <span className="text-sm font-bold text-white flex items-center gap-2">
+                <Users className="w-4 h-4 text-blue-400" />
+                <span>Viewers ({formatCompact(viewerCount)})</span>
               </span>
               <button
                 type="button"
                 onClick={() => setActiveSheet(null)}
+                className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2">
+              <div className="rounded-xl bg-white/5 border border-amber-400/30 p-2.5 flex items-center gap-2.5">
+                <img
+                  src={hostAvatar || DEFAULT_AVATAR_SVG}
+                  alt={hostName}
+                  referrerPolicy="no-referrer"
+                  className="w-8 h-8 rounded-full object-cover border border-amber-400"
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs font-bold text-white truncate">{hostName}</div>
+                  <div className="text-[10px] text-amber-300 font-semibold">Host</div>
+                </div>
+                <Crown className="w-4 h-4 text-amber-400 shrink-0" />
+              </div>
+              {activeGuests.map((g) => (
+                <div key={g.userId} className="rounded-xl bg-white/5 border border-white/10 p-2.5 flex items-center gap-2.5">
+                  <img
+                    src={g.avatar || DEFAULT_AVATAR_SVG}
+                    alt={g.username}
+                    referrerPolicy="no-referrer"
+                    className="w-8 h-8 rounded-full object-cover"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-bold text-white truncate">{g.username}</div>
+                    <div className="text-[10px] text-emerald-300">On Stage Guest</div>
+                  </div>
+                </div>
+              ))}
+              {Array.from(new Set(comments.map((c) => c.user)))
+                .filter((name) => name !== hostName)
+                .slice(0, 20)
+                .map((name) => (
+                  <div key={name} className="rounded-xl bg-white/[0.03] border border-white/10 px-3 py-2 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-200 truncate">{name}</span>
+                    <span className="text-[10px] text-zinc-400">Active in chat</span>
+                  </div>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LIVE SETTINGS SHEET */}
+      {activeSheet === 'liveSettings' && isHost && (
+        <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
+          <div className="rounded-t-3xl bg-[#0e081a] border-t border-purple-500/50 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-white flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-purple-300" />
+                <span>Live Settings</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveSheet(null)}
+                className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setActiveSheet('hostTitle')}
+                className="w-full h-11 rounded-2xl bg-white/5 border border-white/15 px-3.5 flex items-center justify-between text-xs font-semibold text-white"
+              >
+                <span>Edit Live Title</span>
+                <span className="text-[10px] text-zinc-400 truncate max-w-[140px]">{liveTitle}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSheet(null);
+                  setFilterSheetTab('filters');
+                }}
+                className="w-full h-11 rounded-2xl bg-white/5 border border-white/15 px-3.5 flex items-center justify-between text-xs font-semibold text-white"
+              >
+                <span>AR Camera Filter</span>
+                <span className="text-[10px] text-purple-300">{activeFilter ? activeFilter.name : 'None'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSheet(null);
+                  setFilterSheetTab('beauty');
+                }}
+                className="w-full h-11 rounded-2xl bg-white/5 border border-white/15 px-3.5 flex items-center justify-between text-xs font-semibold text-white"
+              >
+                <span>Beauty Effects</span>
+                <span className="text-[10px] text-blue-300">Smooth {beauty.smooth}%</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSheet(null);
+                  void handleShareLive();
+                }}
+                className="w-full h-11 rounded-2xl bg-white/5 border border-white/15 px-3.5 flex items-center justify-between text-xs font-semibold text-white"
+              >
+                <span>Share Broadcast Link</span>
+                <Share2 className="w-4 h-4 text-blue-300" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* REPORT SHEET (Live Stream or PK Battle) */}
+      {activeSheet === 'report' && (!isHost || Boolean(pkReportTargetId)) && (
+        <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-5">
+          <div className="w-full vm-card-gold rounded-3xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-white inline-flex items-center gap-1.5">
+                <Flag className="w-4 h-4 text-[#FF3847]" />{' '}
+                {pkReportTargetId ? 'Report PK Battle' : 'Report Live Stream'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPkReportTargetId(null);
+                  setActiveSheet(null);
+                }}
                 className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
               >
                 <X className="w-4 h-4" />
@@ -1975,8 +2895,8 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               {[
                 'Inappropriate live content',
                 'Harassment or abusive behavior',
+                'Unfair or abusive PK battle',
                 'Spam or scam links',
-                'Underage or safety concern',
               ].map((reason) => (
                 <button
                   key={reason}
@@ -2004,16 +2924,19 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               disabled={reportBusy || !reportReason.trim()}
               onClick={async () => {
                 setReportBusy(true);
-                const res = await submitReportApi({
-                  targetType: 'live',
-                  targetId: stream.backendStreamId,
-                  reason: reportReason.trim(),
-                }).catch(() => ({ ok: false, error: 'Failed to submit report' }));
+                const res = pkReportTargetId
+                  ? await reportPkBattleApi(pkReportTargetId, reportReason.trim())
+                  : await submitReportApi({
+                      targetType: 'live',
+                      targetId: stream.backendStreamId,
+                      reason: reportReason.trim(),
+                    }).catch(() => ({ ok: false, error: 'Failed to submit report' }));
                 setReportBusy(false);
                 if (!res.ok) {
                   notify(res.error || 'Could not submit report');
                   return;
                 }
+                setPkReportTargetId(null);
                 setActiveSheet(null);
                 notify('Report submitted to moderation team');
               }}
@@ -2023,6 +2946,122 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {/* AR FILTER & BEAUTY SHEET */}
+      {filterSheetTab && (
+        <ArFilterSheet
+          filters={catalogFilters}
+          selectedFilter={activeFilter}
+          previewFilter={previewFilter}
+          beauty={beauty}
+          cameraOn={cameraOn}
+          cameraPermDenied={cameraPermDenied}
+          initialTab={filterSheetTab}
+          onPreviewChange={setPreviewFilter}
+          onApplyFilter={(f) => {
+            setActiveFilter(f);
+            setPreviewFilter(f);
+            notify(f ? `Applied ${f.name}` : 'Filter removed');
+          }}
+          onBeautyChange={setBeauty}
+          onFlipCamera={async () => {
+            const res = await agoraService.flipLiveCamera();
+            setCameraFront(res.facing === 'user');
+            notify(res.message);
+            await runServerLiveAction('flip_camera', { facing: res.facing });
+          }}
+          onClose={() => {
+            setPreviewFilter(activeFilter);
+            setFilterSheetTab(null);
+          }}
+        />
+      )}
+
+      {/* PK INVITE SHEET (Host selects mode, duration, opponent) */}
+      {pkInviteOpen && isHost && (
+        <PkInviteSheet
+          opponents={pkOpponents}
+          loading={pkOpponentsLoading}
+          pendingBattle={pkBattle?.status === 'pending' ? pkBattle : null}
+          settings={pkSettings}
+          onSearch={(q) => void loadPkOpponents(q)}
+          onSendInvite={async (opponentStreamId, mode: PkBattleMode, durationSeconds: number) => {
+            const res = await sendPkInviteApi({
+              streamId: stream.backendStreamId,
+              opponentStreamId,
+              mode,
+              durationSeconds,
+            });
+            if (!res.ok) {
+              notify(res.error || 'Could not send PK invitation');
+              return;
+            }
+            if (res.battle) {
+              applyPkRecord(res.battle, res.serverNow);
+              notify('PK invitation sent!');
+            }
+          }}
+          onCancelInvite={async (battleId) => {
+            const res = await respondPkInviteApi(battleId, 'cancel');
+            if (!res.ok) {
+              notify(res.error || 'Could not cancel invite');
+              return;
+            }
+            setPkBattle(null);
+            notify('PK invitation cancelled');
+          }}
+          onClose={() => setPkInviteOpen(false)}
+        />
+      )}
+
+      {/* INCOMING PK INVITE POPUP */}
+      {pkIncomingInvite && isHost && (
+        <PkIncomingInvitePopup
+          battle={pkIncomingInvite}
+          busy={false}
+          onAccept={async () => {
+            const res = await respondPkInviteApi(pkIncomingInvite.id, 'accept');
+            if (!res.ok) {
+              notify(res.error || 'Could not accept PK invitation');
+              setPkIncomingInvite(null);
+              return;
+            }
+            if (res.battle) {
+              applyPkRecord(res.battle, res.serverNow);
+            }
+          }}
+          onReject={async () => {
+            await respondPkInviteApi(pkIncomingInvite.id, 'reject');
+            setPkIncomingInvite(null);
+            notify('PK invitation declined');
+          }}
+        />
+      )}
+
+      {/* PK RESULT MODAL */}
+      {pkResultBattle && (
+        <PkResultModal
+          battle={pkResultBattle}
+          currentHostUid={stream.hostId}
+          isHost={isHost}
+          rematchBusy={pkRematchBusy}
+          onRematch={async () => {
+            setPkRematchBusy(true);
+            const res = await rematchPkBattleApi(pkResultBattle.id);
+            setPkRematchBusy(false);
+            if (!res.ok) {
+              notify(res.error || 'Rematch unavailable right now');
+              return;
+            }
+            setPkResultBattle(null);
+            if (res.battle) {
+              applyPkRecord(res.battle, res.serverNow);
+            }
+            notify('Rematch challenge sent!');
+          }}
+          onClose={() => setPkResultBattle(null)}
+        />
       )}
 
       {toast && (

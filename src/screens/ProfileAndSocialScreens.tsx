@@ -71,6 +71,7 @@ import {
   VerifiedBadge,
 } from '../components/VidMateBrand';
 import { auth } from '../services/firebaseClient';
+import { PkHistorySection } from '../components/pk/PkHistorySection';
 import {
   toggleFollowInFirestore,
   updatePrivacySettingsInFirestore,
@@ -135,7 +136,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
   const [loadingProfile, setLoadingProfile] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    'Videos' | 'Live' | 'Liked' | 'Saved' | 'Watched'
+    'Videos' | 'Live' | 'PK' | 'Liked' | 'Saved' | 'Watched'
   >('Videos');
   const [editing, setEditing] = useState(false);
   const [coverStudioOpen, setCoverStudioOpen] = useState(false);
@@ -838,30 +839,32 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
             )}
           </div>
 
-          {/* 5 Profile Tabs */}
-          <div className="mt-3 px-2 border-b vm-divider flex items-center justify-around">
-            {(['Videos', 'Live', 'Liked', 'Saved', 'Watched'] as const).map((tab) => {
+          {/* Profile Tabs */}
+          <div className="mt-3 px-1.5 border-b vm-divider flex items-center justify-around">
+            {(['Videos', 'Live', 'PK', 'Liked', 'Saved', 'Watched'] as const).map((tab) => {
               const active = activeTab === tab;
               return (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => setActiveTab(tab)}
-                  className={`relative py-2.5 px-2 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                  className={`relative py-2.5 px-1.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
                     active ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
                   }`}
                 >
                   {tab}
                   {active && (
-                    <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-9 h-[2.5px] rounded-full bg-[var(--vm-primary-bright)] shadow-[0_0_8px_var(--vm-primary-bright)]" />
+                    <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-8 h-[2.5px] rounded-full bg-[var(--vm-primary-bright)] shadow-[0_0_8px_var(--vm-primary-bright)]" />
                   )}
                 </button>
               );
             })}
           </div>
 
-          {/* Video Grid or Clean Empty State */}
-          {gridItems.length === 0 ? (
+          {/* PK Battle History or Video Grid */}
+          {activeTab === 'PK' ? (
+            <PkHistorySection userId={profile.uid || profile.id} />
+          ) : gridItems.length === 0 ? (
             <div className="flex-1 py-10 px-6 text-center space-y-2">
               <div className="text-xs font-semibold text-zinc-400">
                 No {activeTab.toLowerCase()} yet.

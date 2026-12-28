@@ -1383,6 +1383,7 @@ function VidMateAppContent() {
               setImmersiveActive(false);
             }}
             onSpendCoins={handleSpendCoins}
+            onCoinsSync={(nextCoins) => setCoins(nextCoins)}
             onNavigate={navigateTopLevel}
             onViewProfile={openUserProfile}
             onImmersiveChange={setImmersiveActive}

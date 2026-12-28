@@ -8,6 +8,20 @@ import { cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import pkg from 'agora-token';
 import { toAgoraUid } from './src/utils/agoraUid';
+import { DEFAULT_AR_FILTERS } from './src/data/arFilters';
+import type {
+  ArFilterCategory,
+  ArFilterItem,
+  ArFilterOverlayType,
+  PkBattleMode,
+  PkBattleRecord,
+  PkContributor,
+  PkGiftEvent,
+  PkReportRecord,
+  PkSettings,
+  PkTeamGuest,
+  PkTeamState,
+} from './src/types';
 
 const { RtcRole, RtcTokenBuilder } = pkg;
 
@@ -770,6 +784,22 @@ export function createApp(options: CreateAppOptions = {}) {
   const adminAuditLogs: ServerAdminAuditEntry[] = [];
   const idempotencyStore = new Map<string, { status: number; body: Record<string, unknown> }>();
 
+  // Server-Authoritative PK Battle & AR Camera Filter stores
+  const pkBattles = new Map<string, PkBattleRecord>();
+  const pkHistory: PkBattleRecord[] = [];
+  const pkReportsStore: PkReportRecord[] = [];
+  const pkGiftIdempotency = new Set<string>();
+  let pkSettingsStore: PkSettings = {
+    pkEnabled: true,
+    defaultDurationSeconds: 180,
+    allowedDurations: [60, 120, 180, 300],
+    giftPointMultiplier: 1,
+    maxGuestsPerTeam: 4,
+    updatedAt: new Date().toISOString(),
+    updatedBy: 'system',
+  };
+  let arFiltersStore: ArFilterItem[] = DEFAULT_AR_FILTERS.map((f) => ({ ...f }));
+
   // Separate CP & GenC program stores (NEVER merged)
   type ProgramStatus = 'pending' | 'active' | 'disabled' | 'suspended' | 'rejected';
   interface ServerCpProfile {
@@ -1196,6 +1226,34 @@ export function createApp(options: CreateAppOptions = {}) {
       if (Array.isArray(parsed.gencAuditLogs)) {
         gencAuditLogs.push(...parsed.gencAuditLogs.slice(0, 500));
       }
+      if (Array.isArray(parsed.pkHistory)) {
+        pkHistory.push(...parsed.pkHistory.slice(0, 500));
+      }
+      if (Array.isArray(parsed.pkReports)) {
+        pkReportsStore.push(...parsed.pkReports.slice(0, 500));
+      }
+      if (parsed.pkSettings && typeof parsed.pkSettings === 'object') {
+        pkSettingsStore = { ...pkSettingsStore, ...parsed.pkSettings };
+      }
+      if (Array.isArray(parsed.arFilters) && parsed.arFilters.length > 0) {
+        arFiltersStore = parsed.arFilters;
+      }
+      if (Array.isArray(parsed.pkBattles)) {
+        const now = Date.now();
+        for (const [k, v] of parsed.pkBattles) {
+          if (k && v && (v.status === 'active' || v.status === 'countdown' || v.status === 'preparing')) {
+            if (v.endsAt && now >= v.endsAt) {
+              v.status = 'ended';
+              v.endedAt = v.endsAt;
+              v.winnerSide =
+                v.hostA.score > v.hostB.score ? 'A' : v.hostB.score > v.hostA.score ? 'B' : 'draw';
+              pkHistory.unshift(v);
+            } else {
+              pkBattles.set(String(k), v);
+            }
+          }
+        }
+      }
     } catch (err) {
       console.error('Failed to load persisted store:', err);
     }
@@ -1241,6 +1299,11 @@ export function createApp(options: CreateAppOptions = {}) {
         gencApplications: gencApplications.slice(0, 500),
         gencAgencies: Array.from(gencAgencies.entries()),
         gencAuditLogs: gencAuditLogs.slice(0, 500),
+        pkBattles: Array.from(pkBattles.entries()).slice(-100),
+        pkHistory: pkHistory.slice(0, 500),
+        pkReports: pkReportsStore.slice(0, 500),
+        pkSettings: pkSettingsStore,
+        arFilters: arFiltersStore,
       });
       const tmpPath = `${persistencePath}.${process.pid}.tmp`;
       fs.writeFileSync(tmpPath, payload, 'utf8');
@@ -1959,6 +2022,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const allowedList = [
     normalizeOrigin(process.env.APP_URL),
     process.env.RAILWAY_PUBLIC_DOMAIN ? normalizeOrigin(`https://${process.env.RAILWAY_PUBLIC_DOMAIN}`) : '',
+    'https://sunoparty-appdeveloper2211-del.vercel.app',
     'https://vidmate-mauve.vercel.app',
     'https://localhost',
     'capacitor://localhost',
@@ -2856,6 +2920,7 @@ export function createApp(options: CreateAppOptions = {}) {
       if (guestIds.has(s.userId)) s.guestApproved = false;
     });
     recordAudit({ userId: session.userId, role: session.role, action: 'live:end_live', resourceId: stream.id, allowed: true });
+    cleanupPkForEndedStream(stream.id);
     schedulePersist(true);
     const enriched = enrichStream(stream);
     broadcastRealtimeEvent('streams_updated', { streamId: stream.id, action: 'ended' });
@@ -2905,6 +2970,7 @@ export function createApp(options: CreateAppOptions = {}) {
       sessions.forEach((s) => {
         if (guestIds.has(s.userId)) s.guestApproved = false;
       });
+      cleanupPkForEndedStream(stream.id);
     }
     if (action === 'start_own_live') stream.isLive = true;
     if (action === 'toggle_camera') {
@@ -6297,6 +6363,958 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.get('/api/admin/genc/audit', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
     res.json({ entries: gencAuditLogs.slice(0, 300) });
+  });
+
+  // =========================================================================
+  // SERVER-AUTHORITATIVE PK BATTLE & AR CAMERA FILTER SYSTEM
+  // =========================================================================
+  const PK_INVITE_TTL_MS = 60_000;
+  const PK_COUNTDOWN_MS = 3_000;
+  const VALID_PK_MODES: PkBattleMode[] = ['1v1', 'friendly', 'timed', 'rematch', 'guest'];
+  const VALID_FILTER_CATEGORIES: ArFilterCategory[] = [
+    'Fun',
+    'Fantasy',
+    'Face Effects',
+    'Seasonal',
+    'Camera Effects',
+  ];
+
+  function computeWinnerSide(battle: PkBattleRecord): 'A' | 'B' | 'draw' {
+    if (battle.hostA.score > battle.hostB.score) return 'A';
+    if (battle.hostB.score > battle.hostA.score) return 'B';
+    return 'draw';
+  }
+
+  function isBattleOpen(battle: PkBattleRecord): boolean {
+    return (
+      battle.status === 'pending' ||
+      battle.status === 'preparing' ||
+      battle.status === 'countdown' ||
+      battle.status === 'active'
+    );
+  }
+
+  function syncTeamGuestsFromStream(team: PkTeamState): void {
+    const stream = liveStreams.get(team.streamId);
+    if (!stream) return;
+    const maxG = Math.max(1, Math.min(4, pkSettingsStore.maxGuestsPerTeam || 4));
+    team.guests = (stream.approvedGuests || []).slice(0, maxG).map((g): PkTeamGuest => ({
+      userId: g.userId,
+      username: g.username,
+      avatar: g.avatar,
+      muted: Boolean(g.muted),
+      camOn: g.camOn !== false,
+    }));
+  }
+
+  function finalizePkBattle(
+    battle: PkBattleRecord,
+    nextStatus: 'ended' | 'rejected' | 'cancelled' | 'expired'
+  ): void {
+    if (!isBattleOpen(battle)) return;
+    const now = Date.now();
+    battle.status = nextStatus;
+    battle.endedAt = now;
+    battle.updatedAt = new Date(now).toISOString();
+    if (nextStatus === 'ended') {
+      battle.winnerSide = computeWinnerSide(battle);
+      if (!pkHistory.some((h) => h.id === battle.id)) {
+        pkHistory.unshift(JSON.parse(JSON.stringify(battle)) as PkBattleRecord);
+        if (pkHistory.length > 500) pkHistory.pop();
+      }
+    } else {
+      battle.winnerSide = null;
+    }
+    pkBattles.set(battle.id, battle);
+    schedulePersist(true);
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: battle.hostB.streamId,
+      battle,
+      serverNow: now,
+    });
+  }
+
+  function cleanupPkForEndedStream(streamId: string): void {
+    for (const battle of pkBattles.values()) {
+      if (!isBattleOpen(battle)) continue;
+      if (battle.hostA.streamId === streamId || battle.hostB.streamId === streamId) {
+        if (battle.status === 'active' || battle.status === 'countdown') {
+          finalizePkBattle(battle, 'ended');
+        } else {
+          finalizePkBattle(battle, 'cancelled');
+        }
+      }
+    }
+  }
+
+  function tickPkTimers(): void {
+    const now = Date.now();
+    for (const battle of pkBattles.values()) {
+      if (battle.status === 'pending' && battle.inviteExpiresAt && now >= battle.inviteExpiresAt) {
+        finalizePkBattle(battle, 'expired');
+      } else if (battle.status === 'countdown' && battle.countdownEndsAt && now >= battle.countdownEndsAt) {
+        battle.status = 'active';
+        battle.startedAt = now;
+        battle.endsAt = now + battle.durationSeconds * 1000;
+        battle.updatedAt = new Date(now).toISOString();
+        syncTeamGuestsFromStream(battle.hostA);
+        syncTeamGuestsFromStream(battle.hostB);
+        broadcastRealtimeEvent('pk_updated', {
+          battleId: battle.id,
+          status: 'active',
+          streamAId: battle.hostA.streamId,
+          streamBId: battle.hostB.streamId,
+          battle,
+          serverNow: now,
+        });
+      } else if (battle.status === 'active' && battle.endsAt && now >= battle.endsAt) {
+        finalizePkBattle(battle, 'ended');
+      }
+    }
+  }
+
+  const pkTickInterval = setInterval(() => {
+    tickPkTimers();
+  }, 1000);
+  pkTickInterval.unref();
+
+  function findOpenBattleForHostOrStream(hostUid: string, streamId?: string): PkBattleRecord | null {
+    tickPkTimers();
+    for (const b of pkBattles.values()) {
+      if (!isBattleOpen(b)) continue;
+      if (
+        b.hostA.hostUid === hostUid ||
+        b.hostB.hostUid === hostUid ||
+        (streamId && (b.hostA.streamId === streamId || b.hostB.streamId === streamId))
+      ) {
+        return b;
+      }
+    }
+    return null;
+  }
+
+  function upsertContributor(
+    list: PkContributor[],
+    userId: string,
+    username: string,
+    avatar: string,
+    pointsAdded: number
+  ): PkContributor[] {
+    const existing = list.find((c) => c.userId === userId);
+    if (existing) {
+      existing.points += pointsAdded;
+      existing.giftsCount += 1;
+      existing.username = username;
+      existing.avatar = avatar;
+    } else {
+      list.push({ userId, username, avatar, points: pointsAdded, giftsCount: 1 });
+    }
+    return [...list].sort((a, b) => b.points - a.points).slice(0, 10);
+  }
+
+  // Public PK Config & Enabled AR Filters
+  app.get('/api/pk/config', (_req: Request, res: Response) => {
+    tickPkTimers();
+    res.json({
+      settings: pkSettingsStore,
+      filters: arFiltersStore.filter((f) => f.enabled),
+      serverNow: Date.now(),
+    });
+  });
+
+  // Search eligible live opponents for PK
+  app.get('/api/pk/opponents', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    const session = req.vmSession!;
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const list: Array<{
+      streamId: string;
+      hostUid: string;
+      hostName: string;
+      hostAvatar: string;
+      title: string;
+      viewers: number;
+      guestsCount: number;
+      busyInPk: boolean;
+    }> = [];
+    for (const s of liveStreams.values()) {
+      if (!s.isLive || s.hostId === session.userId) continue;
+      if (
+        q &&
+        !s.hostName.toLowerCase().includes(q) &&
+        !s.title.toLowerCase().includes(q) &&
+        !s.hostId.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      const openBattle = findOpenBattleForHostOrStream(s.hostId, s.id);
+      list.push({
+        streamId: s.id,
+        hostUid: s.hostId,
+        hostName: s.hostName,
+        hostAvatar: s.hostAvatar,
+        title: s.title,
+        viewers: Math.max(1, s.viewers || 1),
+        guestsCount: (s.approvedGuests || []).length,
+        busyInPk: Boolean(openBattle),
+      });
+    }
+    res.json({ opponents: list, pkEnabled: pkSettingsStore.pkEnabled });
+  });
+
+  // Active & pending battles (optionally filtered by streamId or hostUid)
+  app.get('/api/pk/battles/active', (req: Request, res: Response) => {
+    tickPkTimers();
+    const streamId = String(req.query.streamId || '').trim();
+    const hostUid = String(req.query.hostUid || '').trim();
+    const active: PkBattleRecord[] = [];
+    for (const b of pkBattles.values()) {
+      if (!isBattleOpen(b)) continue;
+      if (streamId && b.hostA.streamId !== streamId && b.hostB.streamId !== streamId) continue;
+      if (hostUid && b.hostA.hostUid !== hostUid && b.hostB.hostUid !== hostUid) continue;
+      syncTeamGuestsFromStream(b.hostA);
+      syncTeamGuestsFromStream(b.hostB);
+      active.push(b);
+    }
+    res.json({ battles: active, serverNow: Date.now() });
+  });
+
+  app.get('/api/pk/battles/:id', (req: Request, res: Response) => {
+    tickPkTimers();
+    const id = String(req.params.id);
+    const battle = pkBattles.get(id) || pkHistory.find((h) => h.id === id);
+    if (!battle) {
+      res.status(404).json({ error: 'PK battle not found' });
+      return;
+    }
+    if (isBattleOpen(battle)) {
+      syncTeamGuestsFromStream(battle.hostA);
+      syncTeamGuestsFromStream(battle.hostB);
+    }
+    res.json({ battle, serverNow: Date.now() });
+  });
+
+  // PK Battle History & stats for User Profiles
+  app.get('/api/pk/history/:userId', (req: Request, res: Response) => {
+    tickPkTimers();
+    const userId = String(req.params.userId);
+    const records = pkHistory.filter(
+      (b) => b.status === 'ended' && (b.hostA.hostUid === userId || b.hostB.hostUid === userId)
+    );
+    let wins = 0;
+    let losses = 0;
+    let draws = 0;
+    let totalPointsEarned = 0;
+    for (const r of records) {
+      const isA = r.hostA.hostUid === userId;
+      totalPointsEarned += isA ? r.hostA.score : r.hostB.score;
+      if (r.winnerSide === 'draw' || !r.winnerSide) draws += 1;
+      else if ((isA && r.winnerSide === 'A') || (!isA && r.winnerSide === 'B')) wins += 1;
+      else losses += 1;
+    }
+    const totalBattles = records.length;
+    const winRate = totalBattles > 0 ? Math.round((wins / totalBattles) * 100) : 0;
+    res.json({
+      stats: {
+        userId,
+        totalBattles,
+        wins,
+        losses,
+        draws,
+        winRate,
+        totalPointsEarned,
+        records: records.slice(0, 50),
+      },
+    });
+  });
+
+  // Send PK Invitation
+  app.post('/api/pk/invite', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    if (!pkSettingsStore.pkEnabled) {
+      res.status(403).json({ error: 'PK Battles are currently disabled by the administrator.' });
+      return;
+    }
+    const session = req.vmSession!;
+    const streamId = String(req.body?.streamId || '').trim();
+    const opponentStreamId = String(req.body?.opponentStreamId || '').trim();
+    const requestedMode = String(req.body?.mode || '1v1') as PkBattleMode;
+    const mode: PkBattleMode = VALID_PK_MODES.includes(requestedMode) ? requestedMode : '1v1';
+    const rawDuration = Number(req.body?.durationSeconds || pkSettingsStore.defaultDurationSeconds);
+    const allowedDurations =
+      pkSettingsStore.allowedDurations && pkSettingsStore.allowedDurations.length > 0
+        ? pkSettingsStore.allowedDurations
+        : [60, 120, 180, 300];
+    const durationSeconds = allowedDurations.includes(rawDuration)
+      ? rawDuration
+      : pkSettingsStore.defaultDurationSeconds;
+    const rematchOfId = req.body?.rematchOfId ? String(req.body.rematchOfId) : undefined;
+
+    const myStream = liveStreams.get(streamId);
+    const oppStream = liveStreams.get(opponentStreamId);
+    if (!myStream || !myStream.isLive) {
+      res.status(404).json({ error: 'Your live stream must be active to start a PK Battle.' });
+      return;
+    }
+    if (myStream.hostId !== session.userId) {
+      res.status(403).json({ error: 'Only the broadcast host can invite a PK opponent.' });
+      return;
+    }
+    if (!oppStream || !oppStream.isLive) {
+      res.status(404).json({ error: 'Opponent live stream is no longer active.' });
+      return;
+    }
+    if (oppStream.hostId === session.userId || oppStream.id === myStream.id) {
+      res.status(400).json({ error: 'You cannot invite your own stream to a PK Battle.' });
+      return;
+    }
+
+    const myBusy = findOpenBattleForHostOrStream(myStream.hostId, myStream.id);
+    if (myBusy) {
+      res.status(409).json({
+        error: 'You already have an active or pending PK invitation. Resolve it first.',
+        battleId: myBusy.id,
+      });
+      return;
+    }
+    const oppBusy = findOpenBattleForHostOrStream(oppStream.hostId, oppStream.id);
+    if (oppBusy) {
+      res.status(409).json({
+        error: `${oppStream.hostName} is currently busy in another PK Battle or pending invite.`,
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const id = `pk-${now}-${crypto.randomBytes(3).toString('hex')}`;
+    const maxG = Math.max(1, Math.min(4, pkSettingsStore.maxGuestsPerTeam || 4));
+    const battle: PkBattleRecord = {
+      id,
+      mode,
+      status: 'pending',
+      hostA: {
+        side: 'A',
+        streamId: myStream.id,
+        hostUid: myStream.hostId,
+        hostName: myStream.hostName,
+        hostAvatar: myStream.hostAvatar,
+        score: 0,
+        ready: true,
+        guests: (myStream.approvedGuests || []).slice(0, maxG).map((g) => ({
+          userId: g.userId,
+          username: g.username,
+          avatar: g.avatar,
+          muted: Boolean(g.muted),
+          camOn: g.camOn !== false,
+        })),
+        topContributors: [],
+      },
+      hostB: {
+        side: 'B',
+        streamId: oppStream.id,
+        hostUid: oppStream.hostId,
+        hostName: oppStream.hostName,
+        hostAvatar: oppStream.hostAvatar,
+        score: 0,
+        ready: false,
+        guests: (oppStream.approvedGuests || []).slice(0, maxG).map((g) => ({
+          userId: g.userId,
+          username: g.username,
+          avatar: g.avatar,
+          muted: Boolean(g.muted),
+          camOn: g.camOn !== false,
+        })),
+        topContributors: [],
+      },
+      durationSeconds,
+      giftMultiplier: pkSettingsStore.giftPointMultiplier || 1,
+      inviteExpiresAt: now + PK_INVITE_TTL_MS,
+      winnerSide: null,
+      recentGifts: [],
+      reactionsA: 0,
+      reactionsB: 0,
+      rematchOfId,
+      createdByUid: session.userId,
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    };
+
+    pkBattles.set(battle.id, battle);
+    schedulePersist(true);
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: battle.hostB.streamId,
+      battle,
+      serverNow: now,
+    });
+    res.status(201).json({ ok: true, battle, serverNow: now });
+  });
+
+  // Accept / Reject / Cancel PK Invitation
+  app.post('/api/pk/battles/:id/respond', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    const session = req.vmSession!;
+    const battle = pkBattles.get(String(req.params.id));
+    if (!battle) {
+      res.status(404).json({ error: 'PK battle invitation not found' });
+      return;
+    }
+    const decision = String(req.body?.decision || '').toLowerCase();
+    const isHostA = battle.hostA.hostUid === session.userId;
+    const isHostB = battle.hostB.hostUid === session.userId;
+    if (!isHostA && !isHostB) {
+      res.status(403).json({ error: 'Only the invited or inviting host can respond to this PK.' });
+      return;
+    }
+    if (battle.status !== 'pending') {
+      res.status(409).json({ error: `PK invitation is already ${battle.status}.`, battle });
+      return;
+    }
+
+    if (decision === 'cancel') {
+      if (!isHostA) {
+        res.status(403).json({ error: 'Only the inviting host can cancel a pending invitation.' });
+        return;
+      }
+      finalizePkBattle(battle, 'cancelled');
+      res.json({ ok: true, battle, serverNow: Date.now() });
+      return;
+    }
+
+    if (decision === 'reject') {
+      if (!isHostB) {
+        res.status(403).json({ error: 'Only the invited host can reject this invitation.' });
+        return;
+      }
+      finalizePkBattle(battle, 'rejected');
+      res.json({ ok: true, battle, serverNow: Date.now() });
+      return;
+    }
+
+    if (decision === 'accept') {
+      if (!isHostB) {
+        res.status(403).json({ error: 'Only the invited host can accept this invitation.' });
+        return;
+      }
+      const streamA = liveStreams.get(battle.hostA.streamId);
+      const streamB = liveStreams.get(battle.hostB.streamId);
+      if (!streamA?.isLive || !streamB?.isLive) {
+        finalizePkBattle(battle, 'cancelled');
+        res.status(409).json({ error: 'One of the live streams ended before PK could begin.' });
+        return;
+      }
+      const now = Date.now();
+      battle.hostB.ready = true;
+      battle.status = 'countdown';
+      battle.countdownEndsAt = now + PK_COUNTDOWN_MS;
+      battle.updatedAt = new Date(now).toISOString();
+      syncTeamGuestsFromStream(battle.hostA);
+      syncTeamGuestsFromStream(battle.hostB);
+      schedulePersist(true);
+      broadcastRealtimeEvent('pk_updated', {
+        battleId: battle.id,
+        status: battle.status,
+        streamAId: battle.hostA.streamId,
+        streamBId: battle.hostB.streamId,
+        battle,
+        serverNow: now,
+      });
+      res.json({ ok: true, battle, serverNow: now });
+      return;
+    }
+
+    res.status(400).json({ error: 'Invalid decision (use accept, reject, or cancel)' });
+  });
+
+  // Mark ready / force start after countdown sync
+  app.post('/api/pk/battles/:id/ready', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    const session = req.vmSession!;
+    const battle = pkBattles.get(String(req.params.id));
+    if (!battle) {
+      res.status(404).json({ error: 'PK battle not found' });
+      return;
+    }
+    if (battle.hostA.hostUid !== session.userId && battle.hostB.hostUid !== session.userId) {
+      res.status(403).json({ error: 'Only participating hosts can mark ready.' });
+      return;
+    }
+    if (battle.hostA.hostUid === session.userId) battle.hostA.ready = true;
+    if (battle.hostB.hostUid === session.userId) battle.hostB.ready = true;
+    const now = Date.now();
+    if (battle.status === 'preparing' && battle.hostA.ready && battle.hostB.ready) {
+      battle.status = 'countdown';
+      battle.countdownEndsAt = now + PK_COUNTDOWN_MS;
+    }
+    battle.updatedAt = new Date(now).toISOString();
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: battle.hostB.streamId,
+      battle,
+      serverNow: now,
+    });
+    res.json({ ok: true, battle, serverNow: now });
+  });
+
+  // End active PK Battle early
+  app.post('/api/pk/battles/:id/end', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    const session = req.vmSession!;
+    const battle = pkBattles.get(String(req.params.id));
+    if (!battle) {
+      res.status(404).json({ error: 'PK battle not found' });
+      return;
+    }
+    if (battle.hostA.hostUid !== session.userId && battle.hostB.hostUid !== session.userId) {
+      res.status(403).json({ error: 'Only participating hosts can end this PK Battle.' });
+      return;
+    }
+    if (battle.status === 'pending') {
+      finalizePkBattle(battle, 'cancelled');
+    } else if (isBattleOpen(battle)) {
+      finalizePkBattle(battle, 'ended');
+    }
+    res.json({ ok: true, battle, serverNow: Date.now() });
+  });
+
+  // Request Rematch from ended battle
+  app.post('/api/pk/battles/:id/rematch', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    if (!pkSettingsStore.pkEnabled) {
+      res.status(403).json({ error: 'PK Battles are currently disabled.' });
+      return;
+    }
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const prev = pkBattles.get(id) || pkHistory.find((h) => h.id === id);
+    if (!prev) {
+      res.status(404).json({ error: 'Previous PK battle not found.' });
+      return;
+    }
+    const isA = prev.hostA.hostUid === session.userId;
+    const isB = prev.hostB.hostUid === session.userId;
+    if (!isA && !isB) {
+      res.status(403).json({ error: 'Only battle participants can request a rematch.' });
+      return;
+    }
+    const myStream = liveStreams.get(isA ? prev.hostA.streamId : prev.hostB.streamId);
+    const oppStream = liveStreams.get(isA ? prev.hostB.streamId : prev.hostA.streamId);
+    if (!myStream?.isLive || !oppStream?.isLive) {
+      res.status(409).json({ error: 'Both hosts must still be live to start a rematch.' });
+      return;
+    }
+    if (
+      findOpenBattleForHostOrStream(myStream.hostId, myStream.id) ||
+      findOpenBattleForHostOrStream(oppStream.hostId, oppStream.id)
+    ) {
+      res.status(409).json({ error: 'One of the hosts is already in another PK Battle or invite.' });
+      return;
+    }
+    const now = Date.now();
+    const newId = `pk-${now}-${crypto.randomBytes(3).toString('hex')}`;
+    const battle: PkBattleRecord = {
+      id: newId,
+      mode: 'rematch',
+      status: 'pending',
+      hostA: {
+        side: 'A',
+        streamId: myStream.id,
+        hostUid: myStream.hostId,
+        hostName: myStream.hostName,
+        hostAvatar: myStream.hostAvatar,
+        score: 0,
+        ready: true,
+        guests: [],
+        topContributors: [],
+      },
+      hostB: {
+        side: 'B',
+        streamId: oppStream.id,
+        hostUid: oppStream.hostId,
+        hostName: oppStream.hostName,
+        hostAvatar: oppStream.hostAvatar,
+        score: 0,
+        ready: false,
+        guests: [],
+        topContributors: [],
+      },
+      durationSeconds: prev.durationSeconds || pkSettingsStore.defaultDurationSeconds,
+      giftMultiplier: pkSettingsStore.giftPointMultiplier || 1,
+      inviteExpiresAt: now + PK_INVITE_TTL_MS,
+      winnerSide: null,
+      recentGifts: [],
+      reactionsA: 0,
+      reactionsB: 0,
+      rematchOfId: prev.id,
+      createdByUid: session.userId,
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    };
+    syncTeamGuestsFromStream(battle.hostA);
+    syncTeamGuestsFromStream(battle.hostB);
+    pkBattles.set(battle.id, battle);
+    schedulePersist(true);
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: battle.hostB.streamId,
+      battle,
+      serverNow: now,
+    });
+    res.status(201).json({ ok: true, battle, serverNow: now });
+  });
+
+  // ATOMIC, IDEMPOTENT, SERVER-AUTHORITATIVE PK GIFT & SCORING
+  app.post('/api/pk/battles/:id/gift', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'gifts')) return;
+    if (!pkSettingsStore.pkEnabled) {
+      res.status(403).json({ error: 'PK Battles are currently disabled.' });
+      return;
+    }
+
+    const battle = pkBattles.get(String(req.params.id));
+    if (!battle) {
+      res.status(404).json({ error: 'PK battle not found' });
+      return;
+    }
+    if (battle.status !== 'active') {
+      res.status(409).json({ error: `Gifts can only score while PK Battle is active (currently ${battle.status}).` });
+      return;
+    }
+
+    const rawIdemp = String(req.headers['idempotency-key'] || req.body?.idempotencyKey || '').trim();
+    const scopedIdempKey = rawIdemp ? `pk-gift:${session.userId}:${battle.id}:${rawIdemp}` : '';
+    if (scopedIdempKey && pkGiftIdempotency.has(scopedIdempKey)) {
+      const wallet = getOrCreateWallet(session.userId);
+      res.status(200).json({
+        ok: true,
+        duplicate: true,
+        coins: wallet.coins,
+        battle,
+        serverNow: Date.now(),
+      });
+      return;
+    }
+
+    const team = req.body?.team === 'B' ? 'B' : req.body?.team === 'A' ? 'A' : null;
+    if (!team) {
+      res.status(400).json({ error: 'Target team must be A or B.' });
+      return;
+    }
+
+    const gift = giftsCatalogStore.find((g) => g.id === req.body?.giftId && g.enabled);
+    if (!gift) {
+      res.status(404).json({ error: 'Gift not found or currently disabled.' });
+      return;
+    }
+    const qty = Math.max(1, Math.min(99, Math.floor(Number(req.body?.count || 1))));
+    const totalCoins = gift.price * qty;
+
+    const wallet = ensureTestAccountCoins(session.userId, session.email);
+    if (wallet.coins < totalCoins) {
+      res.status(400).json({ error: 'Insufficient coins balance', coins: wallet.coins });
+      return;
+    }
+
+    // Deduct coin balance atomically using existing wallet system
+    const now = Date.now();
+    wallet.coins -= totalCoins;
+    wallet.transactions.unshift({
+      id: `tx-pk-${now}-${crypto.randomBytes(2).toString('hex')}`,
+      title: `PK Gift: ${gift.name} x${qty} (Team ${team})`,
+      amount: -totalCoins,
+      type: 'gift',
+      time: 'Just now',
+    });
+
+    const pointsAdded = Math.max(1, Math.round(totalCoins * (battle.giftMultiplier || 1)));
+    const actorProf = getOrCreateProfile(session.userId, session.username, session.avatar);
+    const targetTeam = team === 'A' ? battle.hostA : battle.hostB;
+    targetTeam.score += pointsAdded;
+    targetTeam.topContributors = upsertContributor(
+      targetTeam.topContributors,
+      session.userId,
+      actorProf.name,
+      actorProf.avatar,
+      pointsAdded
+    );
+
+    const giftEvent: PkGiftEvent = {
+      id: `pkg-${now}-${crypto.randomBytes(2).toString('hex')}`,
+      team,
+      senderId: session.userId,
+      senderName: actorProf.name,
+      senderAvatar: actorProf.avatar,
+      giftId: gift.id,
+      giftName: gift.name,
+      giftArt: gift.art,
+      qty,
+      coinValue: totalCoins,
+      pointsAdded,
+      timestamp: now,
+    };
+    battle.recentGifts.unshift(giftEvent);
+    if (battle.recentGifts.length > 40) battle.recentGifts.pop();
+    battle.updatedAt = new Date(now).toISOString();
+
+    if (scopedIdempKey) {
+      pkGiftIdempotency.add(scopedIdempKey);
+      if (pkGiftIdempotency.size > 5000) {
+        const first = pkGiftIdempotency.values().next().value;
+        if (first) pkGiftIdempotency.delete(first);
+      }
+    }
+
+    // Echo gift announcement into both participating stream comment feeds
+    for (const sid of [battle.hostA.streamId, battle.hostB.streamId]) {
+      const s = liveStreams.get(sid);
+      if (s && s.isLive) {
+        s.comments.push({
+          id: `lc-pkg-${now}-${team}-${Math.random().toString(36).slice(2, 5)}`,
+          user: actorProf.name,
+          text: `sent ${gift.name} x${qty} to Team ${team} (+${pointsAdded} pts)!`,
+          badge: team === 'A' ? '🔵' : '🟣',
+          isGift: true,
+          giftCombo: qty,
+        });
+        if (s.comments.length > 80) s.comments.shift();
+        broadcastRealtimeEvent('stream_updated', { streamId: s.id, stream: enrichStream(s) });
+      }
+    }
+
+    schedulePersist(true);
+    broadcastRealtimeEvent('wallet_updated', { userId: session.userId, coins: wallet.coins });
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: battle.hostB.streamId,
+      giftEvent,
+      battle,
+      serverNow: now,
+    });
+
+    res.json({
+      ok: true,
+      coins: wallet.coins,
+      spent: totalCoins,
+      pointsAdded,
+      giftEvent,
+      battle,
+      serverNow: now,
+    });
+  });
+
+  // Real-time PK Heart / Reaction burst
+  app.post('/api/pk/battles/:id/reaction', requireSession, (req: AuthedRequest, res: Response) => {
+    const battle = pkBattles.get(String(req.params.id));
+    if (!battle || battle.status !== 'active') {
+      res.status(404).json({ error: 'Active PK battle not found' });
+      return;
+    }
+    const team = req.body?.team === 'B' ? 'B' : 'A';
+    const inc = Math.max(1, Math.min(10, Math.floor(Number(req.body?.count || 1))));
+    if (team === 'A') battle.reactionsA += inc;
+    else battle.reactionsB += inc;
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: battle.hostB.streamId,
+      reaction: { team, count: inc },
+      battle,
+      serverNow: Date.now(),
+    });
+    res.json({ ok: true, reactionsA: battle.reactionsA, reactionsB: battle.reactionsB });
+  });
+
+  // Report a PK Battle to moderation
+  app.post('/api/pk/battles/:id/report', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const battleId = String(req.params.id);
+    const reason = String(req.body?.reason || '').trim().slice(0, 400);
+    if (!reason) {
+      res.status(400).json({ error: 'Report reason is required.' });
+      return;
+    }
+    const actorProf = getOrCreateProfile(session.userId, session.username, session.avatar);
+    const report: PkReportRecord = {
+      id: `pkr-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      battleId,
+      reporterUid: session.userId,
+      reporterName: actorProf.name,
+      reason,
+      status: 'open',
+      createdAt: new Date().toISOString(),
+    };
+    pkReportsStore.unshift(report);
+    if (pkReportsStore.length > 500) pkReportsStore.pop();
+    schedulePersist(true);
+    res.status(201).json({ ok: true, report });
+  });
+
+  // =========================================================================
+  // SUPER ADMIN PK BATTLE & AR FILTER MANAGEMENT APIs
+  // =========================================================================
+  app.get('/api/admin/pk/overview', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    const activeBattles = Array.from(pkBattles.values()).filter(isBattleOpen);
+    const totalPkGiftsValue = pkHistory.reduce(
+      (sum, b) => sum + b.recentGifts.reduce((gs, g) => gs + g.coinValue, 0),
+      activeBattles.reduce(
+        (sum, b) => sum + b.recentGifts.reduce((gs, g) => gs + g.coinValue, 0),
+        0
+      )
+    );
+    res.json({
+      metrics: {
+        activeBattles: activeBattles.filter((b) => b.status === 'active' || b.status === 'countdown').length,
+        pendingInvites: activeBattles.filter((b) => b.status === 'pending').length,
+        completedBattles: pkHistory.length,
+        totalPkGiftsValue,
+        openReports: pkReportsStore.filter((r) => r.status === 'open').length,
+        enabledFilters: arFiltersStore.filter((f) => f.enabled).length,
+        totalFilters: arFiltersStore.length,
+      },
+      settings: pkSettingsStore,
+      activeBattles,
+      battleHistory: pkHistory.slice(0, 100),
+      reports: pkReportsStore.slice(0, 100),
+      filters: arFiltersStore,
+    });
+  });
+
+  app.post('/api/admin/pk/battles/:id/end', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const battle = pkBattles.get(String(req.params.id));
+    if (!battle) {
+      res.status(404).json({ error: 'PK battle not found' });
+      return;
+    }
+    finalizePkBattle(battle, battle.status === 'pending' ? 'cancelled' : 'ended');
+    recordAdminAudit({
+      actorUid: req.vmSession!.userId,
+      actorEmail: req.vmSession!.email || OWNER_ADMIN_EMAIL,
+      action: 'pk:admin_end_battle',
+      targetId: battle.id,
+      allowed: true,
+      details: `Ended PK battle ${battle.id}`,
+    });
+    res.json({ ok: true, battle });
+  });
+
+  app.put('/api/admin/pk/settings', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const body = req.body || {};
+    if (typeof body.pkEnabled === 'boolean') pkSettingsStore.pkEnabled = body.pkEnabled;
+    if (typeof body.defaultDurationSeconds === 'number' && Number.isFinite(body.defaultDurationSeconds)) {
+      pkSettingsStore.defaultDurationSeconds = Math.max(30, Math.min(1800, Math.floor(body.defaultDurationSeconds)));
+    }
+    if (Array.isArray(body.allowedDurations)) {
+      const cleaned = body.allowedDurations
+        .map((n: unknown) => Math.floor(Number(n)))
+        .filter((n: number) => Number.isFinite(n) && n >= 30 && n <= 1800);
+      if (cleaned.length > 0) pkSettingsStore.allowedDurations = Array.from(new Set<number>(cleaned)).sort((a, b) => a - b);
+    }
+    if (typeof body.giftPointMultiplier === 'number' && Number.isFinite(body.giftPointMultiplier)) {
+      pkSettingsStore.giftPointMultiplier = Math.max(0.5, Math.min(10, Number(body.giftPointMultiplier.toFixed(2))));
+    }
+    if (typeof body.maxGuestsPerTeam === 'number' && Number.isFinite(body.maxGuestsPerTeam)) {
+      pkSettingsStore.maxGuestsPerTeam = Math.max(1, Math.min(4, Math.floor(body.maxGuestsPerTeam)));
+    }
+    pkSettingsStore.updatedAt = new Date().toISOString();
+    pkSettingsStore.updatedBy = req.vmSession!.email || OWNER_ADMIN_EMAIL;
+    recordAdminAudit({
+      actorUid: req.vmSession!.userId,
+      actorEmail: pkSettingsStore.updatedBy,
+      action: 'pk:update_settings',
+      targetId: 'pk-settings',
+      allowed: true,
+      details: `pkEnabled=${pkSettingsStore.pkEnabled}, multiplier=${pkSettingsStore.giftPointMultiplier}, defaultDuration=${pkSettingsStore.defaultDurationSeconds}`,
+    });
+    schedulePersist(true);
+    broadcastRealtimeEvent('pk_settings_updated', { settings: pkSettingsStore });
+    res.json({ ok: true, settings: pkSettingsStore });
+  });
+
+  app.post('/api/admin/pk/reports/:id/resolve', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const report = pkReportsStore.find((r) => r.id === String(req.params.id));
+    if (!report) {
+      res.status(404).json({ error: 'PK report not found' });
+      return;
+    }
+    const status = req.body?.status === 'dismissed' ? 'dismissed' : 'reviewed';
+    report.status = status;
+    report.resolutionNote = String(req.body?.note || '').slice(0, 300);
+    report.resolvedBy = req.vmSession!.email || OWNER_ADMIN_EMAIL;
+    report.resolvedAt = new Date().toISOString();
+    schedulePersist(true);
+    res.json({ ok: true, report });
+  });
+
+  app.get('/api/admin/filters', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ filters: arFiltersStore });
+  });
+
+  app.put('/api/admin/filters/:id', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const filter = arFiltersStore.find((f) => f.id === String(req.params.id));
+    if (!filter) {
+      res.status(404).json({ error: 'AR filter not found' });
+      return;
+    }
+    if (typeof req.body?.enabled === 'boolean') filter.enabled = req.body.enabled;
+    if (typeof req.body?.isPremium === 'boolean') filter.isPremium = req.body.isPremium;
+    if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+      filter.name = req.body.name.trim().slice(0, 40);
+    }
+    if (typeof req.body?.description === 'string') {
+      filter.description = req.body.description.trim().slice(0, 120);
+    }
+    recordAdminAudit({
+      actorUid: req.vmSession!.userId,
+      actorEmail: req.vmSession!.email || OWNER_ADMIN_EMAIL,
+      action: 'filters:update',
+      targetId: filter.id,
+      allowed: true,
+      details: `enabled=${filter.enabled}`,
+    });
+    schedulePersist(true);
+    broadcastRealtimeEvent('filters_updated', { filters: arFiltersStore.filter((f) => f.enabled) });
+    res.json({ ok: true, filter });
+  });
+
+  app.post('/api/admin/filters', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const name = String(req.body?.name || '').trim().slice(0, 40);
+    const category = String(req.body?.category || 'Camera Effects') as ArFilterCategory;
+    if (!name || !VALID_FILTER_CATEGORIES.includes(category)) {
+      res.status(400).json({ error: 'Valid filter name and category are required.' });
+      return;
+    }
+    const id = `custom-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${crypto.randomBytes(2).toString('hex')}`;
+    const newFilter: ArFilterItem = {
+      id,
+      name,
+      category,
+      overlayType: (String(req.body?.overlayType || 'color_effects') as ArFilterOverlayType),
+      cssFilter: String(req.body?.cssFilter || 'saturate(1.25) contrast(1.08)').slice(0, 140),
+      accentFrom: String(req.body?.accentFrom || '#38BDF8').slice(0, 20),
+      accentTo: String(req.body?.accentTo || '#A855F7').slice(0, 20),
+      description: String(req.body?.description || 'Custom Sunoparty AR camera effect').slice(0, 120),
+      enabled: req.body?.enabled !== false,
+      isPremium: Boolean(req.body?.isPremium),
+    };
+    arFiltersStore.push(newFilter);
+    schedulePersist(true);
+    broadcastRealtimeEvent('filters_updated', { filters: arFiltersStore.filter((f) => f.enabled) });
+    res.status(201).json({ ok: true, filter: newFilter });
   });
 
   // Always return JSON 404 for unknown /api/* routes (never fall through to HTML SPA)

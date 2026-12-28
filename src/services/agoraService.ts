@@ -732,6 +732,34 @@ class VidMateAgoraController {
     }
   }
 
+  public setLiveVideoFilter(cssFilter: string): void {
+    const value = cssFilter && cssFilter !== 'none' ? cssFilter : '';
+    const applyToEl = (root: HTMLElement | null) => {
+      if (!root) return;
+      const videos = root.querySelectorAll('video');
+      videos.forEach((v) => {
+        (v as HTMLVideoElement).style.filter = value;
+      });
+    };
+    applyToEl(this.liveVideoContainer);
+    applyToEl(this.liveGuestSelfContainer);
+    if (this.localPreviewVideoEl) {
+      this.localPreviewVideoEl.style.filter = value;
+    }
+  }
+
+  public getActiveLiveVideoElement(): HTMLVideoElement | null {
+    if (this.localPreviewVideoEl && this.localPreviewVideoEl.readyState >= 2) {
+      return this.localPreviewVideoEl;
+    }
+    const localTarget = this.getLocalVideoTargetContainer();
+    const vid = localTarget?.querySelector('video');
+    if (vid && vid.readyState >= 2) {
+      return vid as HTMLVideoElement;
+    }
+    return null;
+  }
+
   // Ensure Strict Channel Isolation: Leaving any active Audio Room increments join generation & closes all tracks
   public async leaveAudioRoom(): Promise<void> {
     this.roomJoinSeq += 1;

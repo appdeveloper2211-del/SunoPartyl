@@ -690,3 +690,201 @@ export interface UserProgramRoles {
   gencApplicationStatus?: 'pending' | 'approved' | 'rejected' | null;
 }
 
+// ==========================================
+// PK BATTLE & AR CAMERA FILTER TYPES
+// ==========================================
+
+export type PkBattleMode = '1v1' | 'friendly' | 'timed' | 'rematch' | 'guest';
+
+export type PkBattleStatus =
+  | 'pending'
+  | 'preparing'
+  | 'countdown'
+  | 'active'
+  | 'ended'
+  | 'rejected'
+  | 'cancelled'
+  | 'expired';
+
+export interface PkContributor {
+  userId: string;
+  username: string;
+  avatar: string;
+  points: number;
+  giftsCount: number;
+}
+
+export interface PkGiftEvent {
+  id: string;
+  team: 'A' | 'B';
+  senderId: string;
+  senderName: string;
+  senderAvatar: string;
+  giftId: string;
+  giftName: string;
+  giftArt: GiftArtId | string;
+  qty: number;
+  coinValue: number;
+  pointsAdded: number;
+  timestamp: number;
+}
+
+export interface PkTeamGuest {
+  userId: string;
+  username: string;
+  avatar?: string;
+  muted: boolean;
+  camOn: boolean;
+}
+
+export interface PkTeamState {
+  side: 'A' | 'B';
+  streamId: string;
+  hostUid: string;
+  hostName: string;
+  hostAvatar: string;
+  score: number;
+  ready: boolean;
+  guests: PkTeamGuest[];
+  topContributors: PkContributor[];
+}
+
+export interface PkBattleRecord {
+  id: string;
+  mode: PkBattleMode;
+  status: PkBattleStatus;
+  hostA: PkTeamState;
+  hostB: PkTeamState;
+  durationSeconds: number;
+  giftMultiplier: number;
+  inviteExpiresAt?: number;
+  countdownEndsAt?: number;
+  startedAt?: number;
+  endsAt?: number;
+  endedAt?: number;
+  winnerSide: 'A' | 'B' | 'draw' | null;
+  recentGifts: PkGiftEvent[];
+  reactionsA: number;
+  reactionsB: number;
+  rematchOfId?: string;
+  createdByUid: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PkOpponentCandidate {
+  streamId: string;
+  hostUid: string;
+  hostName: string;
+  hostAvatar: string;
+  title: string;
+  viewers: number;
+  guestsCount: number;
+  busyInPk: boolean;
+}
+
+export interface PkHistoryStats {
+  userId: string;
+  totalBattles: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRate: number;
+  totalPointsEarned: number;
+  records: PkBattleRecord[];
+}
+
+export interface PkSettings {
+  pkEnabled: boolean;
+  defaultDurationSeconds: number;
+  allowedDurations: number[];
+  giftPointMultiplier: number;
+  maxGuestsPerTeam: number;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface PkReportRecord {
+  id: string;
+  battleId: string;
+  reporterUid: string;
+  reporterName: string;
+  reason: string;
+  status: 'open' | 'reviewed' | 'dismissed';
+  resolutionNote?: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  createdAt: string;
+}
+
+export type ArFilterCategory =
+  | 'Fun'
+  | 'Fantasy'
+  | 'Face Effects'
+  | 'Seasonal'
+  | 'Camera Effects';
+
+export type ArFilterOverlayType =
+  | 'none'
+  | 'funny_face'
+  | 'cartoon_face'
+  | 'animal_ears'
+  | 'puppy'
+  | 'cat'
+  | 'bunny'
+  | 'butterfly'
+  | 'royal_crown'
+  | 'angel_wings'
+  | 'galaxy_glow'
+  | 'magic_sparkles'
+  | 'fantasy_aura'
+  | 'neon_energy'
+  | 'soft_lighting'
+  | 'natural_glow'
+  | 'color_lighting'
+  | 'studio_lighting'
+  | 'cinematic_lighting'
+  | 'winter'
+  | 'summer'
+  | 'eid'
+  | 'new_year'
+  | 'birthday'
+  | 'background_blur'
+  | 'color_effects'
+  | 'vintage'
+  | 'bw'
+  | 'neon'
+  | 'cinematic';
+
+export interface ArFilterItem {
+  id: string;
+  name: string;
+  category: ArFilterCategory;
+  overlayType: ArFilterOverlayType;
+  cssFilter: string;
+  accentFrom: string;
+  accentTo: string;
+  description: string;
+  enabled: boolean;
+  isPremium?: boolean;
+  faceAnchored?: boolean;
+}
+
+export interface PkAdminOverviewData {
+  metrics: {
+    activeBattles: number;
+    pendingInvites: number;
+    completedBattles: number;
+    totalPkGiftsValue: number;
+    openReports: number;
+    enabledFilters: number;
+    totalFilters: number;
+  };
+  settings: PkSettings;
+  activeBattles: PkBattleRecord[];
+  battleHistory: PkBattleRecord[];
+  reports: PkReportRecord[];
+  filters: ArFilterItem[];
+}
+
+

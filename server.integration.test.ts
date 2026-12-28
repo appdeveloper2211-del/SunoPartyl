@@ -1098,6 +1098,53 @@ async function runTests() {
         'https://vidmate-mauve.vercel.app'
       );
 
+      const sunopartyPreflight = await fetch(`${baseUrl}/api/live/streams`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://sunoparty-appdeveloper2211-del.vercel.app',
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'Content-Type,Authorization',
+        },
+      });
+      assert.equal(sunopartyPreflight.status, 204);
+      assert.equal(
+        sunopartyPreflight.headers.get('access-control-allow-origin'),
+        'https://sunoparty-appdeveloper2211-del.vercel.app',
+        'Production CORS allows official Sunoparty Vercel frontend origin'
+      );
+      assert.ok(
+        sunopartyPreflight.headers.get('access-control-allow-headers')?.includes('Authorization'),
+        'Production CORS preflight allows Authorization header for Sunoparty origin'
+      );
+
+      const sunopartySessionPreflight = await fetch(`${baseUrl}/api/auth/session`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://sunoparty-appdeveloper2211-del.vercel.app',
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'Content-Type,Authorization',
+        },
+      });
+      assert.equal(sunopartySessionPreflight.status, 204);
+      assert.equal(
+        sunopartySessionPreflight.headers.get('access-control-allow-origin'),
+        'https://sunoparty-appdeveloper2211-del.vercel.app'
+      );
+
+      const spoofedSunopartyPreflight = await fetch(`${baseUrl}/api/live/streams`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://sunoparty-evil.vercel.app',
+          'Access-Control-Request-Method': 'POST',
+        },
+      });
+      assert.equal(spoofedSunopartyPreflight.status, 204);
+      assert.equal(
+        spoofedSunopartyPreflight.headers.get('access-control-allow-origin'),
+        null,
+        'Production CORS blocks spoofed sunoparty-*.vercel.app subdomains'
+      );
+
       const untrustedPreflight = await fetch(`${baseUrl}/api/live/streams`, {
         method: 'OPTIONS',
         headers: {
@@ -1909,6 +1956,207 @@ async function runTests() {
       }
     } finally {
       fs.rmSync(adminTmpDir, { recursive: true, force: true });
+    }
+
+    // 29. PK Battle & AR Filters Server-Authoritative Upgrade Tests
+    const pkTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sunoparty-pk-'));
+    const pkPersistFile = path.join(pkTmpDir, 'pk-store.json');
+    try {
+      const makePkVerifier = () => async (tok: string) => {
+        if (tok === 'pk-super-admin') {
+          return {
+            uid: 'uid-pk-admin',
+            email: 'appdeveloper2211@gmail.com',
+            emailVerified: true,
+            name: 'Sunoparty Owner',
+          };
+        }
+        if (tok === 'pk-host-a') return { uid: 'uid-pk-a', email: 'hosta@test.local', name: 'Host Alpha' };
+        if (tok === 'pk-host-b') return { uid: 'uid-pk-b', email: 'hostb@test.local', name: 'Host Beta' };
+        if (tok === 'pk-host-c') return { uid: 'uid-pk-c', email: 'hostc@test.local', name: 'Host Gamma' };
+        if (tok === 'pk-fan') return { uid: 'uid-pk-fan', email: 'fan@test.local', name: 'Top Fan' };
+        throw new Error('Invalid token');
+      };
+
+      const pkApp = createApp({ persistencePath: pkPersistFile, verifyFirebaseToken: makePkVerifier() });
+      const pkSrv = await new Promise<http.Server>((resolve) => {
+        const s = pkApp.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const pkBase = `http://127.0.0.1:${(pkSrv.address() as AddressInfo).port}`;
+
+      try {
+        const cfgRes = await jsonFetch(pkBase, '/api/pk/config');
+        assert.equal(cfgRes.status, 200);
+        assert.equal(cfgRes.body.settings.pkEnabled, true);
+        assert.ok(cfgRes.body.filters.length >= 29, 'All 29 AR filters seeded in catalog');
+        const categories = new Set(cfgRes.body.filters.map((f: any) => f.category));
+        for (const cat of ['Fun', 'Fantasy', 'Face Effects', 'Seasonal', 'Camera Effects']) {
+          assert.ok(categories.has(cat), `AR filter category present: ${cat}`);
+        }
+
+        const [sA, sB, sC, sFan, sAdmin] = await Promise.all([
+          jsonFetch(pkBase, '/api/auth/session', { method: 'POST', body: { firebaseIdToken: 'pk-host-a', role: 'HOST' } }),
+          jsonFetch(pkBase, '/api/auth/session', { method: 'POST', body: { firebaseIdToken: 'pk-host-b', role: 'HOST' } }),
+          jsonFetch(pkBase, '/api/auth/session', { method: 'POST', body: { firebaseIdToken: 'pk-host-c', role: 'HOST' } }),
+          jsonFetch(pkBase, '/api/auth/session', { method: 'POST', body: { firebaseIdToken: 'pk-fan', role: 'VIEWER' } }),
+          jsonFetch(pkBase, '/api/auth/session', { method: 'POST', body: { firebaseIdToken: 'pk-super-admin', role: 'HOST' } }),
+        ]);
+
+        const [stA, stB, stC] = await Promise.all([
+          jsonFetch(pkBase, '/api/live/streams', { method: 'POST', token: sA.body.token, body: { title: 'Alpha Live', category: 'Popular' } }),
+          jsonFetch(pkBase, '/api/live/streams', { method: 'POST', token: sB.body.token, body: { title: 'Beta Live', category: 'Popular' } }),
+          jsonFetch(pkBase, '/api/live/streams', { method: 'POST', token: sC.body.token, body: { title: 'Gamma Live', category: 'Popular' } }),
+        ]);
+        const streamA = stA.body.stream.id as string;
+        const streamB = stB.body.stream.id as string;
+        const streamC = stC.body.stream.id as string;
+
+        const oppsRes = await jsonFetch(pkBase, '/api/pk/opponents?q=Beta', { token: sA.body.token });
+        assert.equal(oppsRes.status, 200);
+        assert.ok(oppsRes.body.opponents.some((o: any) => o.streamId === streamB));
+
+        const invRes = await jsonFetch(pkBase, '/api/pk/invite', {
+          method: 'POST',
+          token: sA.body.token,
+          body: { streamId: streamA, opponentStreamId: streamB, mode: '1v1', durationSeconds: 180 },
+        });
+        assert.equal(invRes.status, 201);
+        const battleId = invRes.body.battle.id as string;
+        assert.equal(invRes.body.battle.status, 'pending');
+
+        // Conflicting PK invite to busy Host B must return 409
+        const conflictRes = await jsonFetch(pkBase, '/api/pk/invite', {
+          method: 'POST',
+          token: sC.body.token,
+          body: { streamId: streamC, opponentStreamId: streamB, mode: 'friendly', durationSeconds: 180 },
+        });
+        assert.equal(conflictRes.status, 409, 'Conflicting PK invite rejected when target host is busy');
+
+        // Host B accepts -> enters 3s countdown
+        const accRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/respond`, {
+          method: 'POST',
+          token: sB.body.token,
+          body: { decision: 'accept' },
+        });
+        assert.equal(accRes.status, 200);
+        assert.equal(accRes.body.battle.status, 'countdown');
+
+        // Wait for real server countdown transition (countdown -> active)
+        await new Promise((r) => setTimeout(r, 3250));
+        const activeCheck = await jsonFetch(pkBase, `/api/pk/battles/${battleId}`);
+        assert.equal(activeCheck.status, 200);
+        assert.equal(activeCheck.body.battle.status, 'active', 'Battle transitions from countdown to active');
+
+        // Top up Fan and send idempotent PK gift
+        const fanTopup = await jsonFetch(pkBase, '/api/wallet/topup', {
+          method: 'POST',
+          token: sFan.body.token,
+          body: { coins: 500, title: 'PK Support Pack' },
+        });
+        assert.equal(fanTopup.status, 200);
+
+        const giftRes1 = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/gift`, {
+          method: 'POST',
+          token: sFan.body.token,
+          headers: { 'Idempotency-Key': 'pk-idem-test-001' },
+          body: { team: 'A', giftId: 'g-rose', count: 2 },
+        });
+        assert.equal(giftRes1.status, 200);
+        const coinsAfter1 = giftRes1.body.coins as number;
+        const scoreAfter1 = giftRes1.body.battle.hostA.score as number;
+        assert.ok(coinsAfter1 < 500, 'Coins deducted server-side for PK gift');
+        assert.ok(scoreAfter1 > 0, 'Team A score credited server-side');
+
+        // Replay same Idempotency-Key -> ZERO double-charge, ZERO double-score
+        const giftRes2 = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/gift`, {
+          method: 'POST',
+          token: sFan.body.token,
+          headers: { 'Idempotency-Key': 'pk-idem-test-001' },
+          body: { team: 'A', giftId: 'g-rose', count: 2 },
+        });
+        assert.equal(giftRes2.status, 200);
+        assert.equal(giftRes2.body.duplicate, true, 'Duplicate PK gift blocked');
+        assert.equal(giftRes2.body.coins, coinsAfter1, 'Coins not double-charged');
+        assert.equal(giftRes2.body.battle.hostA.score, scoreAfter1, 'Score not double-counted');
+
+        const reactRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/reaction`, {
+          method: 'POST',
+          token: sFan.body.token,
+          body: { team: 'B', count: 3 },
+        });
+        assert.equal(reactRes.status, 200);
+        assert.equal(reactRes.body.reactionsB, 3);
+
+        const reportRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/report`, {
+          method: 'POST',
+          token: sFan.body.token,
+          body: { reason: 'Test report verification' },
+        });
+        assert.equal(reportRes.status, 201);
+        const reportId = reportRes.body.report.id as string;
+
+        // End PK battle -> Team A wins
+        const endRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/end`, {
+          method: 'POST',
+          token: sA.body.token,
+        });
+        assert.equal(endRes.status, 200);
+        assert.equal(endRes.body.battle.status, 'ended');
+        assert.equal(endRes.body.battle.winnerSide, 'A');
+
+        // History stats updated
+        const histA = await jsonFetch(pkBase, '/api/pk/history/uid-pk-a');
+        assert.equal(histA.status, 200);
+        assert.equal(histA.body.stats.totalBattles, 1);
+        assert.equal(histA.body.stats.wins, 1);
+        assert.equal(histA.body.stats.winRate, 100);
+
+        // Rematch request
+        const rematchRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/rematch`, {
+          method: 'POST',
+          token: sA.body.token,
+        });
+        assert.equal(rematchRes.status, 201);
+        assert.equal(rematchRes.body.battle.mode, 'rematch');
+
+        // Admin RBAC checks
+        const nonAdminOverview = await jsonFetch(pkBase, '/api/admin/pk/overview', { token: sA.body.token });
+        assert.equal(nonAdminOverview.status, 403, 'Non-admin rejected from PK admin overview');
+
+        const adminOverview = await jsonFetch(pkBase, '/api/admin/pk/overview', { token: sAdmin.body.token });
+        assert.equal(adminOverview.status, 200);
+        assert.equal(adminOverview.body.metrics.completedBattles, 1);
+        assert.equal(adminOverview.body.metrics.openReports, 1);
+
+        const adminSettings = await jsonFetch(pkBase, '/api/admin/pk/settings', {
+          method: 'PUT',
+          token: sAdmin.body.token,
+          body: { giftPointMultiplier: 2, defaultDurationSeconds: 300 },
+        });
+        assert.equal(adminSettings.status, 200);
+        assert.equal(adminSettings.body.settings.giftPointMultiplier, 2);
+
+        const firstFilterId = cfgRes.body.filters[0].id as string;
+        const adminFilter = await jsonFetch(pkBase, `/api/admin/filters/${firstFilterId}`, {
+          method: 'PUT',
+          token: sAdmin.body.token,
+          body: { enabled: false, isPremium: true },
+        });
+        assert.equal(adminFilter.status, 200);
+        assert.equal(adminFilter.body.filter.enabled, false);
+        assert.equal(adminFilter.body.filter.isPremium, true);
+
+        const adminResolve = await jsonFetch(pkBase, `/api/admin/pk/reports/${reportId}/resolve`, {
+          method: 'POST',
+          token: sAdmin.body.token,
+          body: { status: 'reviewed' },
+        });
+        assert.equal(adminResolve.status, 200);
+      } finally {
+        await new Promise<void>((resolve) => pkSrv.close(() => resolve()));
+      }
+    } finally {
+      fs.rmSync(pkTmpDir, { recursive: true, force: true });
     }
 
     console.log('ALL BACKEND & SECURITY INTEGRATION TESTS PASSED (100%).');
