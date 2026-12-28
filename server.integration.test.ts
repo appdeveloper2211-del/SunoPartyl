@@ -2167,6 +2167,9 @@ async function runTests() {
           );
         }
 
+        const scoreABeforeReact = (await jsonFetch(pkBase, `/api/pk/battles/${battleId}`)).body.battle.hostA.score as number;
+        const scoreBBeforeReact = (await jsonFetch(pkBase, `/api/pk/battles/${battleId}`)).body.battle.hostB.score as number;
+
         const reactRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/reaction`, {
           method: 'POST',
           token: sFan.body.token,
@@ -2174,6 +2177,37 @@ async function runTests() {
         });
         assert.equal(reactRes.status, 200);
         assert.equal(reactRes.body.reactionsB, 3);
+
+        // Free double-tap reactions must NOT change paid-gift PK scores
+        const afterReactBattle = (await jsonFetch(pkBase, `/api/pk/battles/${battleId}`)).body.battle;
+        assert.equal(afterReactBattle.hostA.score, scoreABeforeReact, 'Free reaction did not alter Team A score');
+        assert.equal(afterReactBattle.hostB.score, scoreBBeforeReact, 'Free reaction did not alter Team B score');
+
+        // Team B gift increases Team B score and populates Team B Top Gifters
+        const giftTeamB = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/gift`, {
+          method: 'POST',
+          token: sFan.body.token,
+          headers: { 'Idempotency-Key': 'pk-idem-teamb-003' },
+          body: { team: 'B', giftId: 'g-rose', count: 1 },
+        });
+        assert.equal(giftTeamB.status, 200, 'Team B gift succeeded');
+        assert.ok(giftTeamB.body.battle.hostB.score > scoreBBeforeReact, 'Team B score increased');
+        assert.ok(
+          giftTeamB.body.battle.hostB.topContributors.some((c: any) => c.userId === 'uid-pk-fan'),
+          'Team B Top Gifters contains real sender'
+        );
+
+        // Failed gift (insufficient coins) must NOT increase PK score
+        const scoreBBeforeFail = giftTeamB.body.battle.hostB.score as number;
+        const failGift = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/gift`, {
+          method: 'POST',
+          token: sFan.body.token,
+          headers: { 'Idempotency-Key': 'pk-idem-fail-004' },
+          body: { team: 'B', giftId: 'g-castle', count: 99 },
+        });
+        assert.equal(failGift.status, 400, 'Over-budget PK gift rejected');
+        const afterFailBattle = (await jsonFetch(pkBase, `/api/pk/battles/${battleId}`)).body.battle;
+        assert.equal(afterFailBattle.hostB.score, scoreBBeforeFail, 'Failed gift did not increase PK score');
 
         const reportRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/report`, {
           method: 'POST',

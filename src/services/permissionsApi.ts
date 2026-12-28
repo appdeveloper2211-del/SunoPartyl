@@ -2265,21 +2265,29 @@ export async function sendPkGiftApi(params: {
   duplicate?: boolean;
 }> {
   const key = params.idempotencyKey || `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-  const res = await authFetch(`/api/pk/battles/${encodeURIComponent(params.battleId)}/gift`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Idempotency-Key': key,
-    },
-    body: JSON.stringify({
-      team: params.team,
-      giftId: params.giftId,
-      count: params.count || 1,
-      recipientUserId: params.recipientUserId,
-      recipientName: params.recipientName,
-      idempotencyKey: key,
-    }),
-  });
+  let res: Response;
+  try {
+    res = await authFetch(`/api/pk/battles/${encodeURIComponent(params.battleId)}/gift`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify({
+        team: params.team,
+        giftId: params.giftId,
+        count: params.count || 1,
+        recipientUserId: params.recipientUserId,
+        recipientName: params.recipientName,
+        idempotencyKey: key,
+      }),
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      error: formatBackendFetchError(err, 'sending PK gift'),
+    };
+  }
   const json = (await safeParseJson<{
     error?: string;
     coins?: number;
@@ -2291,7 +2299,7 @@ export async function sendPkGiftApi(params: {
   }>(res)) || {};
   return {
     ok: res.ok,
-    error: json.error,
+    error: json.error || (!res.ok ? `Could not send PK gift (${res.status})` : undefined),
     coins: json.coins,
     spent: json.spent,
     pointsAdded: json.pointsAdded,
@@ -2306,13 +2314,17 @@ export async function sendPkReactionApi(
   team: 'A' | 'B',
   count = 1
 ): Promise<{ ok: boolean; reactionsA?: number; reactionsB?: number }> {
-  const res = await authFetch(`/api/pk/battles/${encodeURIComponent(battleId)}/reaction`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ team, count }),
-  });
-  const json = (await safeParseJson<{ reactionsA?: number; reactionsB?: number }>(res)) || {};
-  return { ok: res.ok, reactionsA: json.reactionsA, reactionsB: json.reactionsB };
+  try {
+    const res = await authFetch(`/api/pk/battles/${encodeURIComponent(battleId)}/reaction`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ team, count }),
+    });
+    const json = (await safeParseJson<{ reactionsA?: number; reactionsB?: number }>(res)) || {};
+    return { ok: res.ok, reactionsA: json.reactionsA, reactionsB: json.reactionsB };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export async function reportPkBattleApi(

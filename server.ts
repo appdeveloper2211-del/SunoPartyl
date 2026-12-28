@@ -7203,17 +7203,20 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   });
 
-  // Real-time PK Heart / Reaction burst
+  // Real-time PK Heart / Reaction burst (free — never deducts coins or adds paid-gift PK score)
   app.post('/api/pk/battles/:id/reaction', requireSession, (req: AuthedRequest, res: Response) => {
     const battle = pkBattles.get(String(req.params.id));
     if (!battle || battle.status !== 'active') {
       res.status(404).json({ error: 'Active PK battle not found' });
       return;
     }
+    const now = Date.now();
     const team = req.body?.team === 'B' ? 'B' : 'A';
     const inc = Math.max(1, Math.min(10, Math.floor(Number(req.body?.count || 1))));
     if (team === 'A') battle.reactionsA += inc;
     else battle.reactionsB += inc;
+    battle.updatedAt = new Date(now).toISOString();
+    schedulePersist(false);
     broadcastRealtimeEvent('pk_updated', {
       battleId: battle.id,
       status: battle.status,
@@ -7221,7 +7224,7 @@ export function createApp(options: CreateAppOptions = {}) {
       streamBId: battle.hostB.streamId,
       reaction: { team, count: inc },
       battle,
-      serverNow: Date.now(),
+      serverNow: now,
     });
     res.json({ ok: true, reactionsA: battle.reactionsA, reactionsB: battle.reactionsB });
   });

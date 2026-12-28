@@ -272,41 +272,50 @@ export const PkBattleStage: React.FC<PkBattleStageProps> = ({
     return (
       <div
         key={`${team}-gifter-${rank}`}
-        className="relative flex flex-col items-center shrink-0"
+        className="relative flex flex-col items-center shrink-0 w-[40px]"
         title={
           contributor
             ? `${contributor.username}: ${contributor.points.toLocaleString()} pts`
             : `Rank ${rank} Open`
         }
       >
-        <Crown
-          className={`w-3.5 h-3.5 -mb-1.5 z-10 fill-current drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] ${crownColor}`}
-        />
-        <div
-          className={`w-9 h-9 rounded-full border-2 overflow-hidden bg-[#2b292c] flex items-center justify-center shadow-md ${ringClass}`}
-        >
-          {contributor ? (
-            <img
-              src={contributor.avatar || DEFAULT_AVATAR_SVG}
-              alt={contributor.username}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <User className="w-5 h-5 text-zinc-500 fill-zinc-500" />
-          )}
+        <div className="relative flex flex-col items-center">
+          <Crown
+            className={`w-3.5 h-3.5 -mb-1.5 z-10 fill-current drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] ${crownColor}`}
+          />
+          <div
+            className={`w-8 h-8 rounded-full border-2 overflow-hidden bg-[#2b292c] flex items-center justify-center shadow-md ${ringClass}`}
+          >
+            {contributor ? (
+              <img
+                src={contributor.avatar || DEFAULT_AVATAR_SVG}
+                alt={contributor.username}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <User className="w-4 h-4 text-zinc-500 fill-zinc-500" />
+            )}
+          </div>
+          <span
+            className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full text-[8px] font-black flex items-center justify-center border border-[#0b0205] tabular-nums ${badgeClass}`}
+          >
+            {rank}
+          </span>
         </div>
-        <span
-          className={`absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full text-[9px] font-black flex items-center justify-center border border-[#0b0205] tabular-nums ${badgeClass}`}
-        >
-          {rank}
-        </span>
+        {contributor ? (
+          <span className="mt-0.5 max-w-[40px] truncate text-[8px] font-bold text-zinc-100 leading-none">
+            {contributor.username}
+          </span>
+        ) : (
+          <span className="mt-0.5 text-[8px] font-medium text-zinc-600 leading-none">—</span>
+        )}
       </div>
     );
   };
 
   return (
-    <div className="relative flex-1 flex flex-col gap-1.5 bg-[#060204] rounded-2xl px-1.5 pt-2 pb-1.5 overflow-hidden border border-[#FF1E56]/25">
+    <div className="relative flex-1 min-h-0 h-full flex flex-col gap-1.5 bg-[#060204] rounded-2xl px-1 pt-1.5 pb-1 overflow-hidden border border-[#FF1E56]/25">
       {/* 1. TIKTOK-STYLE HORIZONTAL SPLIT PK SCORE BAR + CENTER FLAMING PK CREST */}
       <div className="relative z-20 pt-2">
         {/* Horizontal split bar */}
@@ -461,8 +470,8 @@ export const PkBattleStage: React.FC<PkBattleStageProps> = ({
         </div>
       </div>
 
-      {/* 2. TWO SIDE-BY-SIDE LIVE VIDEO FEEDS (WITH DOUBLE-TAP HEARTS) */}
-      <div className="relative flex-1 grid grid-cols-2 gap-1.5 min-h-[215px]">
+      {/* 2. TWO SIDE-BY-SIDE LIVE VIDEO FEEDS (ENLARGED FULL-HEIGHT + DOUBLE-TAP HEARTS) */}
+      <div className="relative flex-1 min-h-0 grid grid-cols-2 gap-1.5">
         {(['A', 'B'] as const).map((side) => {
           const team = side === 'A' ? battle.hostA : battle.hostB;
           const isLocalSide = side === 'A' ? amStreamA : !amStreamA;
@@ -474,7 +483,12 @@ export const PkBattleStage: React.FC<PkBattleStageProps> = ({
             <div
               key={side}
               onPointerUp={(e) => handleVideoPointerUp(side, e)}
-              className="relative rounded-xl overflow-hidden bg-[#121113] border border-[#FF1E56]/80 shadow-[inset_0_0_24px_rgba(0,0,0,0.5)] select-none touch-manipulation cursor-pointer"
+              onDoubleClick={(e) => e.preventDefault()}
+              className={`relative h-full min-h-[260px] rounded-xl overflow-hidden bg-[#121113] border-2 select-none touch-manipulation cursor-pointer ${
+                side === 'A'
+                  ? 'border-[#FF1E56]/90 shadow-[inset_0_0_24px_rgba(255,30,86,0.18)]'
+                  : 'border-[#009BFF]/90 shadow-[inset_0_0_24px_rgba(0,155,255,0.18)]'
+              }`}
             >
               <img
                 src={
@@ -542,15 +556,19 @@ export const PkBattleStage: React.FC<PkBattleStageProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => onSendGiftToTeam(side, team.hostUid, team.hostName)}
+                  onPointerUp={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSendGiftToTeam(side, team.hostUid, team.hostName);
+                  }}
                   aria-label={`Send gift to Team ${side}`}
-                  className={`px-2 py-1 rounded-full text-[9px] font-extrabold inline-flex items-center gap-1 shadow-md ${
+                  className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold inline-flex items-center gap-1 shadow-md ${
                     side === 'A'
                       ? 'bg-gradient-to-r from-[#FF0A54] to-[#FF477E] text-white'
                       : 'bg-gradient-to-r from-[#0077FF] to-[#38BDF8] text-white'
                   }`}
                 >
-                  <Gift className="w-2.5 h-2.5" />
+                  <Gift className="w-3 h-3" />
                   <span>Gift</span>
                 </button>
               </div>

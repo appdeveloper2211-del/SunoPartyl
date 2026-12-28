@@ -1275,7 +1275,29 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         setPkIncomingInvite(null);
         setPkInviteOpen(false);
         setPkResultBattle(null);
-        setPkBattle(incoming);
+        setPkBattle((prev) => {
+          if (
+            prev &&
+            prev.id === incoming.id &&
+            prev.status === 'active' &&
+            incoming.status === 'active'
+          ) {
+            const prevTotal =
+              (prev.hostA.score || 0) +
+              (prev.hostB.score || 0) +
+              (prev.reactionsA || 0) +
+              (prev.reactionsB || 0);
+            const nextTotal =
+              (incoming.hostA.score || 0) +
+              (incoming.hostB.score || 0) +
+              (incoming.reactionsA || 0) +
+              (incoming.reactionsB || 0);
+            if (nextTotal < prevTotal) {
+              return prev;
+            }
+          }
+          return incoming;
+        });
         return;
       }
 
@@ -1349,12 +1371,12 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         }
       },
     });
-    const timer = setInterval(() => void syncActivePk(), 10000);
+    const timer = setInterval(() => void syncActivePk(), isPkStageVisible ? 3500 : 10000);
     return () => {
       unsubPk();
       clearInterval(timer);
     };
-  }, [syncActivePk, applyPkRecord]);
+  }, [syncActivePk, applyPkRecord, isPkStageVisible]);
 
   const loadPkOpponents = useCallback(async (q = '') => {
     setPkOpponentsLoading(true);
@@ -1540,6 +1562,11 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   };
 
   const handleSendGift = async (gift: GiftItem, qty = 1) => {
+    // Prevent spending coins during the 3-second PK countdown before scoring begins
+    if (pkBattle && pkBattle.status === 'countdown') {
+      notify('PK Battle starts in a moment — wait for 05:00!');
+      return;
+    }
     // Active PK battles use strictly server-authoritative, idempotent PK gift scoring (zero double charge!)
     if (pkBattle && pkBattle.status === 'active') {
       setActiveSheet(null);
@@ -1904,7 +1931,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
 
       {/* DUAL-FEED PK BATTLE STAGE (when battle is countdown or active) */}
       {isPkStageVisible && pkBattle && (
-        <div className="relative z-15 flex-1 min-h-0 px-2 pt-2">
+        <div className="relative z-15 flex-1 min-h-0 flex flex-col px-1.5 pt-1 pb-1">
           <PkBattleStage
             battle={pkBattle}
             serverOffsetMs={serverOffsetMs}
@@ -2161,7 +2188,11 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
       )}
 
       {/* GIFT BANNER + LIVE COMMENTS */}
-      <div className="relative z-20 mt-auto px-3 space-y-1.5">
+      <div
+        className={`relative z-20 px-3 space-y-1 ${
+          isPkStageVisible ? 'pt-0.5' : 'mt-auto'
+        }`}
+      >
         {giftBanner.map((gb) => (
           <div
             key={gb.id}
@@ -2184,7 +2215,11 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
           </div>
         ))}
 
-        <div className="max-h-28 overflow-y-auto space-y-1 pr-4 no-scrollbar">
+        <div
+          className={`overflow-y-auto space-y-0.5 pr-4 no-scrollbar ${
+            isPkStageVisible ? 'max-h-[68px]' : 'max-h-28'
+          }`}
+        >
           {comments.map((c) => (
             <div key={c.id} className="text-[11px] leading-snug drop-shadow">
               {c.badge && <span className="mr-1">{c.badge}</span>}
@@ -2282,7 +2317,19 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         <button
           type="button"
           aria-label="Send Gifts"
-          onClick={() => setActiveSheet('gifts')}
+          onClick={() => {
+            if (pkBattle && pkBattle.status === 'active') {
+              const myTeam =
+                pkBattle.hostB.streamId === stream.backendStreamId ? 'B' : 'A';
+              const teamObj = myTeam === 'B' ? pkBattle.hostB : pkBattle.hostA;
+              setGiftTargetTeam(myTeam);
+              setGiftRecipient({
+                userId: teamObj.hostUid,
+                name: teamObj.hostName,
+              });
+            }
+            setActiveSheet('gifts');
+          }}
           className="w-9 h-9 rounded-full vm-gloss-red flex items-center justify-center text-white shrink-0"
         >
           <Gift className="w-4 h-4" />
@@ -2559,8 +2606,8 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
                     }}
                     className={`h-9 rounded-full text-[11px] font-bold border truncate px-2 ${
                       giftTargetTeam === 'B'
-                        ? 'vm-gloss-gold border-[#FFE07D] text-[#140409]'
-                        : 'bg-[#1a0f04] border-[#F5B82E]/35 text-[#FFE07D]'
+                        ? 'bg-gradient-to-r from-[#0066FF] to-[#38BDF8] border-[#7DD3FC] text-white'
+                        : 'bg-[#041828] border-[#0EA5E9]/40 text-[#7DD3FC]'
                     }`}
                   >
                     Team B: {pkBattle.hostB.hostName}
