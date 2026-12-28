@@ -45,11 +45,11 @@ export const PkHistorySection: React.FC<PkHistorySectionProps> = ({ userId }) =>
           { label: 'Battles', value: String(total), accent: 'text-slate-900 dark:text-white' },
           { label: 'Wins', value: String(wins), accent: 'text-emerald-500 dark:text-emerald-400' },
           { label: 'Losses', value: String(losses), accent: 'text-rose-500 dark:text-rose-400' },
-          { label: 'Win Rate', value: `${winRate}%`, accent: 'text-cyan-600 dark:text-cyan-300' },
+          { label: 'Win Rate', value: `${winRate}%`, accent: 'text-amber-600 dark:text-[#FFE07D]' },
         ].map((item) => (
           <div
             key={item.label}
-            className="vm-card rounded-2xl p-2.5 text-center border border-blue-500/20"
+            className="vm-card rounded-2xl p-2.5 text-center border border-[#F5B82E]/30"
           >
             <div className={`text-base font-mono font-black tabular-nums ${item.accent}`}>
               {item.value}
@@ -61,7 +61,7 @@ export const PkHistorySection: React.FC<PkHistorySectionProps> = ({ userId }) =>
 
       <div className="flex items-center justify-between px-0.5">
         <div className="text-xs font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
-          <Swords className="w-3.5 h-3.5 text-purple-400" />
+          <Swords className="w-3.5 h-3.5 text-[#FF3847]" />
           <span>Recent PK Battles</span>
         </div>
         <button
@@ -76,7 +76,7 @@ export const PkHistorySection: React.FC<PkHistorySectionProps> = ({ userId }) =>
 
       {records.length === 0 ? (
         <div className="vm-card rounded-2xl p-6 text-center space-y-1.5">
-          <Trophy className="w-7 h-7 text-purple-400/70 mx-auto" />
+          <Trophy className="w-7 h-7 text-[#F5B82E]/80 mx-auto" />
           <div className="text-xs font-bold text-slate-900 dark:text-white">No PK Battles Yet</div>
           <p className="text-[11px] text-slate-500 dark:text-zinc-400">
             Start a Live broadcast and challenge another host to see your battle record here.
@@ -97,14 +97,14 @@ export const PkHistorySection: React.FC<PkHistorySectionProps> = ({ userId }) =>
             return (
               <div
                 key={b.id}
-                className="vm-card rounded-2xl p-3 flex items-center justify-between gap-2.5 border border-purple-500/20"
+                className="vm-card rounded-2xl p-3 flex items-center justify-between gap-2.5 border border-[#FF3847]/25"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <img
                     src={oppTeam.hostAvatar || DEFAULT_AVATAR_SVG}
                     alt={oppTeam.hostName}
                     referrerPolicy="no-referrer"
-                    className="w-10 h-10 rounded-full object-cover border border-purple-400/60 shrink-0"
+                    className="w-10 h-10 rounded-full object-cover border border-[#F5B82E]/70 shrink-0"
                   />
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-slate-900 dark:text-white truncate">

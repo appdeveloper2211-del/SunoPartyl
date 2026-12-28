@@ -1078,6 +1078,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   const [pkLastGiftBurst, setPkLastGiftBurst] = useState<PkGiftEvent | null>(null);
   const [pkRematchBusy, setPkRematchBusy] = useState(false);
   const [giftTargetTeam, setGiftTargetTeam] = useState<'A' | 'B'>('A');
+  const [giftRecipient, setGiftRecipient] = useState<{ userId: string; name: string } | null>(null);
   const [pkReportTargetId, setPkReportTargetId] = useState<string | null>(null);
 
   const liveVideoContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1532,7 +1533,10 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         team: giftTargetTeam,
         giftId: gift.id,
         count: qty,
+        recipientUserId: giftRecipient?.userId,
+        recipientName: giftRecipient?.name,
       });
+      setGiftRecipient(null);
       if (!res.ok) {
         notify(res.error || 'Could not send PK gift');
         if ((res.error || '').toLowerCase().includes('coin')) {
@@ -1890,13 +1894,19 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             battle={pkBattle}
             serverOffsetMs={serverOffsetMs}
             currentStreamId={stream.backendStreamId}
+            currentUserId={effectiveUserId}
             isHost={isHost}
             localVideoRef={liveVideoContainerRef}
             localAvatarFallback={hostAvatar || stream.thumbnail}
             cameraOn={cameraOn}
             lastGiftBurst={pkLastGiftBurst}
-            onSendGiftToTeam={(team) => {
+            onSendGiftToTeam={(team, recipientUserId, recipientName) => {
               setGiftTargetTeam(team);
+              setGiftRecipient(
+                recipientUserId && recipientName
+                  ? { userId: recipientUserId, name: recipientName }
+                  : null
+              );
               setActiveSheet('gifts');
             }}
             onReactToTeam={(team) => {
@@ -1911,11 +1921,34 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               setReportReason('Unfair or abusive PK battle');
               setActiveSheet('report');
             }}
+            onInviteGuest={() => setActiveSheet('guests')}
+            onRemoveGuest={(guestUserId) => {
+              void runServerLiveAction('remove_guest', { targetUserId: guestUserId });
+            }}
             onToggleOwnGuestMic={(guestUserId, currentlyMuted) => {
               void runServerLiveAction('host_mute_guest', {
                 targetUserId: guestUserId,
                 muted: !currentlyMuted,
               });
+            }}
+            onToggleSelfGuestMic={async () => {
+              const next = !guestMicOn;
+              const micRes = await agoraService.setLiveMicEnabled(next);
+              if (micRes.error && next) notify(micRes.error);
+              setGuestMicOn(micRes.enabled);
+              await runServerLiveAction('guest_mic', { enabled: micRes.enabled });
+            }}
+            onLeaveGuestSeat={async () => {
+              await runServerLiveAction('leave_guest');
+              await onRoleChange('VIEWER', undefined, false);
+              notify('Left guest seat');
+            }}
+            onAttachGuestVideo={(guestUserId, el, isSelf) => {
+              if (isSelf) {
+                agoraService.attachLiveGuestSelfContainer(el);
+              } else {
+                agoraService.attachLiveGuestContainer(guestUserId, el);
+              }
             }}
           />
         </div>
@@ -2460,43 +2493,100 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
       {/* SEND GIFTS SHEET (Supports PK Team A / Team B Targeting) */}
       {activeSheet === 'gifts' && (
         <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
-          <div className="rounded-t-3xl bg-[#0e081a] border-t border-purple-500/60 p-4 space-y-3">
+          <div className="rounded-t-3xl bg-[#110409] border-t border-[#F5B82E]/55 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-sm font-bold text-white inline-flex items-center gap-2">
                 Send Gift · <CoinIcon className="w-3.5 h-3.5" /> {coins.toLocaleString()}
               </span>
               <button
                 type="button"
-                onClick={() => setActiveSheet(null)}
+                onClick={() => {
+                  setGiftRecipient(null);
+                  setActiveSheet(null);
+                }}
                 className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             {pkBattle && pkBattle.status === 'active' && (
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setGiftTargetTeam('A')}
-                  className={`h-9 rounded-full text-[11px] font-bold border truncate px-2 ${
-                    giftTargetTeam === 'A'
-                      ? 'bg-blue-600/85 border-blue-300 text-white'
-                      : 'bg-white/5 border-white/15 text-blue-200'
-                  }`}
-                >
-                  Team A: {pkBattle.hostA.hostName}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGiftTargetTeam('B')}
-                  className={`h-9 rounded-full text-[11px] font-bold border truncate px-2 ${
-                    giftTargetTeam === 'B'
-                      ? 'bg-purple-600/85 border-purple-300 text-white'
-                      : 'bg-white/5 border-white/15 text-purple-200'
-                  }`}
-                >
-                  Team B: {pkBattle.hostB.hostName}
-                </button>
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGiftTargetTeam('A');
+                      setGiftRecipient({
+                        userId: pkBattle.hostA.hostUid,
+                        name: pkBattle.hostA.hostName,
+                      });
+                    }}
+                    className={`h-9 rounded-full text-[11px] font-bold border truncate px-2 ${
+                      giftTargetTeam === 'A'
+                        ? 'vm-gloss-red border-[#FF6B77] text-white'
+                        : 'bg-[#1a070d] border-[#E50914]/35 text-red-200'
+                    }`}
+                  >
+                    Team A: {pkBattle.hostA.hostName}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGiftTargetTeam('B');
+                      setGiftRecipient({
+                        userId: pkBattle.hostB.hostUid,
+                        name: pkBattle.hostB.hostName,
+                      });
+                    }}
+                    className={`h-9 rounded-full text-[11px] font-bold border truncate px-2 ${
+                      giftTargetTeam === 'B'
+                        ? 'vm-gloss-gold border-[#FFE07D] text-[#140409]'
+                        : 'bg-[#1a0f04] border-[#F5B82E]/35 text-[#FFE07D]'
+                    }`}
+                  >
+                    Team B: {pkBattle.hostB.hostName}
+                  </button>
+                </div>
+                {(() => {
+                  const selectedTeam = giftTargetTeam === 'A' ? pkBattle.hostA : pkBattle.hostB;
+                  const members = [
+                    {
+                      userId: selectedTeam.hostUid,
+                      name: selectedTeam.hostName,
+                      role: 'Host',
+                    },
+                    ...(selectedTeam.guests || []).map((g) => ({
+                      userId: g.userId,
+                      name: g.username,
+                      role: 'Guest',
+                    })),
+                  ];
+                  const activeRecipientId = giftRecipient?.userId || selectedTeam.hostUid;
+                  return (
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                      <span className="text-[10px] font-semibold text-zinc-400 shrink-0">To:</span>
+                      {members.map((m) => {
+                        const selected = activeRecipientId === m.userId;
+                        return (
+                          <button
+                            key={m.userId}
+                            type="button"
+                            onClick={() => setGiftRecipient({ userId: m.userId, name: m.name })}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold border whitespace-nowrap shrink-0 ${
+                              selected
+                                ? giftTargetTeam === 'A'
+                                  ? 'bg-[#E50914]/30 border-[#FF6B77] text-white'
+                                  : 'bg-[#F5B82E]/25 border-[#FFE07D] text-[#FFE07D]'
+                                : 'bg-white/5 border-white/15 text-zinc-300'
+                            }`}
+                          >
+                            {m.name} {m.role === 'Host' ? '(Host)' : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
             )}
             <div className="grid grid-cols-4 gap-2 max-h-56 overflow-y-auto no-scrollbar">

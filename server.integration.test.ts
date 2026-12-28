@@ -1975,6 +1975,7 @@ async function runTests() {
         if (tok === 'pk-host-b') return { uid: 'uid-pk-b', email: 'hostb@test.local', name: 'Host Beta' };
         if (tok === 'pk-host-c') return { uid: 'uid-pk-c', email: 'hostc@test.local', name: 'Host Gamma' };
         if (tok === 'pk-fan') return { uid: 'uid-pk-fan', email: 'fan@test.local', name: 'Top Fan' };
+        if (tok === 'pk-guest') return { uid: 'uid-pk-guest', email: 'guest@test.local', name: 'Guest Nova' };
         throw new Error('Invalid token');
       };
 
@@ -1994,11 +1995,12 @@ async function runTests() {
           assert.ok(categories.has(cat), `AR filter category present: ${cat}`);
         }
 
-        const [sA, sB, sC, sFan, sAdmin] = await Promise.all([
+        const [sA, sB, sC, sFan, sGuest, sAdmin] = await Promise.all([
           jsonFetch(pkBase, '/api/auth/session', { method: 'POST', body: { firebaseIdToken: 'pk-host-a', role: 'HOST' } }),
           jsonFetch(pkBase, '/api/auth/session', { method: 'POST', body: { firebaseIdToken: 'pk-host-b', role: 'HOST' } }),
           jsonFetch(pkBase, '/api/auth/session', { method: 'POST', body: { firebaseIdToken: 'pk-host-c', role: 'HOST' } }),
           jsonFetch(pkBase, '/api/auth/session', { method: 'POST', body: { firebaseIdToken: 'pk-fan', role: 'VIEWER' } }),
+          jsonFetch(pkBase, '/api/auth/session', { method: 'POST', body: { firebaseIdToken: 'pk-guest', role: 'VIEWER' } }),
           jsonFetch(pkBase, '/api/auth/session', { method: 'POST', body: { firebaseIdToken: 'pk-super-admin', role: 'HOST' } }),
         ]);
 
@@ -2078,6 +2080,91 @@ async function runTests() {
         assert.equal(giftRes2.body.duplicate, true, 'Duplicate PK gift blocked');
         assert.equal(giftRes2.body.coins, coinsAfter1, 'Coins not double-charged');
         assert.equal(giftRes2.body.battle.hostA.score, scoreAfter1, 'Score not double-counted');
+
+        // Guest PK invite, duplicate invite 409, accept -> sync into Team A guests, targeted gift, leave cleanup
+        const guestJoinRes = await jsonFetch(pkBase, `/api/live/streams/${streamA}/join`, {
+          method: 'POST',
+          token: sGuest.body.token,
+        });
+        assert.equal(guestJoinRes.status, 200, 'Guest joined Team A stream');
+
+        const invGuest1 = await jsonFetch(pkBase, `/api/live/streams/${streamA}/action`, {
+          method: 'POST',
+          token: sA.body.token,
+          body: { action: 'invite_guest', targetUserId: 'uid-pk-guest', targetUsername: 'Guest Nova' },
+        });
+        assert.equal(invGuest1.status, 200, 'Host A invited Guest Nova');
+
+        const invGuestDup = await jsonFetch(pkBase, `/api/live/streams/${streamA}/action`, {
+          method: 'POST',
+          token: sA.body.token,
+          body: { action: 'invite_guest', targetUserId: 'uid-pk-guest', targetUsername: 'Guest Nova' },
+        });
+        assert.equal(invGuestDup.status, 409, 'Duplicate guest invite blocked with 409');
+
+        const accGuestRes = await jsonFetch(pkBase, `/api/live/streams/${streamA}/action`, {
+          method: 'POST',
+          token: sGuest.body.token,
+          body: { action: 'accept_guest_invite' },
+        });
+        assert.equal(accGuestRes.status, 200, 'Guest Nova accepted invite');
+
+        const pkWithGuest = await jsonFetch(pkBase, `/api/pk/battles/${battleId}`);
+        assert.equal(pkWithGuest.status, 200);
+        const syncedGuest = (pkWithGuest.body.battle.hostA.guests || []).find(
+          (g: any) => g.userId === 'uid-pk-guest'
+        );
+        assert.ok(syncedGuest, 'Accepted guest synced into active PK Team A guests');
+        assert.equal(syncedGuest.seatIndex, 0, 'Synced guest assigned seatIndex 0');
+        assert.equal(syncedGuest.connected, true, 'Synced guest marked connected');
+
+        const giftToGuest = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/gift`, {
+          method: 'POST',
+          token: sFan.body.token,
+          headers: { 'Idempotency-Key': 'pk-idem-guest-002' },
+          body: { team: 'A', giftId: 'g-rose', count: 1, recipientUserId: 'uid-pk-guest' },
+        });
+        assert.equal(giftToGuest.status, 200, 'PK gift targeted to Team A guest succeeded');
+        assert.equal(giftToGuest.body.giftEvent.recipientUserId, 'uid-pk-guest');
+        assert.equal(giftToGuest.body.giftEvent.recipientName, 'Guest Nova');
+
+        const guestLeaveRes = await jsonFetch(pkBase, `/api/live/streams/${streamA}/leave`, {
+          method: 'POST',
+          token: sGuest.body.token,
+        });
+        assert.equal(guestLeaveRes.status, 200, 'Guest Nova left Team A stream');
+
+        const pkAfterLeave = await jsonFetch(pkBase, `/api/pk/battles/${battleId}`);
+        assert.equal(
+          (pkAfterLeave.body.battle.hostA.guests || []).some((g: any) => g.userId === 'uid-pk-guest'),
+          false,
+          'Guest removed cleanly from active PK Team A guests on leave'
+        );
+
+        // CORS preflight checks for official & owner-scoped preview Sunoparty Vercel origins
+        for (const origin of [
+          'https://sunoparty-appdeveloper2211-del.vercel.app',
+          'https://sunoparty-git-main-appdeveloper2211-del.vercel.app',
+        ]) {
+          const preflight = await fetch(`${pkBase}/api/auth/session`, {
+            method: 'OPTIONS',
+            headers: {
+              Origin: origin,
+              'Access-Control-Request-Method': 'POST',
+              'Access-Control-Request-Headers': 'Content-Type,Authorization,X-Requested-With',
+            },
+          });
+          assert.equal(preflight.status, 204, `CORS preflight 204 for ${origin}`);
+          assert.equal(
+            preflight.headers.get('access-control-allow-origin'),
+            origin,
+            `CORS allow-origin echoed for ${origin}`
+          );
+          assert.ok(
+            (preflight.headers.get('access-control-allow-headers') || '').includes('X-Requested-With'),
+            `CORS allow-headers includes X-Requested-With for ${origin}`
+          );
+        }
 
         const reactRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/reaction`, {
           method: 'POST',

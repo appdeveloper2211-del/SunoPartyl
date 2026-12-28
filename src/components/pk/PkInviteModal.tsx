@@ -79,15 +79,15 @@ export const PkInviteSheet: React.FC<PkInviteSheetProps> = ({
 
   return (
     <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
-      <div className="max-h-[84%] rounded-t-3xl bg-[#070716]/98 border-t border-purple-400/50 shadow-[0_-12px_40px_rgba(168,85,247,0.28)] p-4 flex flex-col gap-3">
+      <div className="max-h-[84%] rounded-t-3xl bg-[#110409]/98 border-t border-[#F5B82E]/55 shadow-[0_-12px_40px_rgba(229,9,20,0.3)] p-4 flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white">
+            <div className="w-8 h-8 rounded-xl vm-gloss-red border border-[#F5B82E]/50 flex items-center justify-center text-[#FFE07D]">
               <Swords className="w-4 h-4" />
             </div>
             <div>
               <h2 className="text-sm font-display font-bold text-white">PK Battle Arena</h2>
-              <p className="text-[10px] text-cyan-200/80">
+              <p className="text-[10px] text-[#FFE07D]/85">
                 Invite another live host · {settings?.giftPointMultiplier || 1}× gift scoring
               </p>
             </div>
@@ -104,19 +104,19 @@ export const PkInviteSheet: React.FC<PkInviteSheetProps> = ({
 
         {/* Pending outgoing invite banner */}
         {pendingBattle && pendingBattle.status === 'pending' && (
-          <div className="rounded-2xl p-3 bg-gradient-to-r from-blue-950/90 to-purple-950/90 border border-cyan-400/50 flex items-center justify-between gap-2.5">
+          <div className="rounded-2xl p-3 bg-gradient-to-r from-[#2c070f] to-[#241805] border border-[#F5B82E]/55 flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
               <img
                 src={pendingBattle.hostB.hostAvatar || DEFAULT_AVATAR_SVG}
                 alt={pendingBattle.hostB.hostName}
                 referrerPolicy="no-referrer"
-                className="w-10 h-10 rounded-full object-cover border-2 border-purple-400"
+                className="w-10 h-10 rounded-full object-cover border-2 border-[#F5B82E]"
               />
               <div className="min-w-0">
                 <div className="text-xs font-bold text-white truncate">
                   Waiting for {pendingBattle.hostB.hostName}
                 </div>
-                <div className="text-[10px] text-cyan-200 tabular-nums">
+                <div className="text-[10px] text-[#FFE07D] tabular-nums">
                   {pendingBattle.mode.toUpperCase()} · {pendingBattle.durationSeconds}s · expires in {remainingSec}s
                 </div>
               </div>
@@ -150,11 +150,11 @@ export const PkInviteSheet: React.FC<PkInviteSheetProps> = ({
                   onClick={() => setMode(opt.id)}
                   className={`p-2.5 rounded-xl border text-left flex items-center gap-2 transition-all ${
                     active
-                      ? 'bg-gradient-to-r from-blue-600/35 to-purple-600/35 border-cyan-400 text-white'
+                      ? 'bg-gradient-to-r from-[#4b081b] to-[#2e1c05] border-[#F5B82E] text-white'
                       : 'bg-white/5 border-white/10 text-zinc-300 hover:border-white/25'
                   }`}
                 >
-                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-cyan-300' : 'text-zinc-400'}`} />
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#FFE07D]' : 'text-zinc-400'}`} />
                   <div className="min-w-0">
                     <div className="text-xs font-bold leading-tight truncate">{opt.label}</div>
                     <div className="text-[10px] text-zinc-400 truncate">{opt.desc}</div>
@@ -168,7 +168,7 @@ export const PkInviteSheet: React.FC<PkInviteSheetProps> = ({
         {/* Duration Selector */}
         <div className="space-y-1.5">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-300">
-            <Clock className="w-3.5 h-3.5 text-cyan-300" />
+            <Clock className="w-3.5 h-3.5 text-[#F5B82E]" />
             <span>Battle Duration</span>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -182,7 +182,7 @@ export const PkInviteSheet: React.FC<PkInviteSheetProps> = ({
                   onClick={() => setDuration(sec)}
                   className={`px-3 min-h-[34px] rounded-lg text-[11px] font-bold border tabular-nums transition-colors ${
                     active
-                      ? 'bg-blue-500 border-cyan-300 text-white'
+                      ? 'vm-gloss-red border-[#FFE07D]/60 text-white'
                       : 'bg-white/5 border-white/10 text-zinc-300 hover:text-white'
                   }`}
                 >
@@ -205,14 +205,14 @@ export const PkInviteSheet: React.FC<PkInviteSheetProps> = ({
                 onSearch(e.target.value);
               }}
               placeholder="Search live hosts..."
-              className="w-full h-10 rounded-xl bg-white/5 border border-white/15 pl-9 pr-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-cyan-400"
+              className="w-full h-10 rounded-xl bg-white/5 border border-white/15 pl-9 pr-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#F5B82E]"
             />
           </div>
           <button
             type="button"
             onClick={() => onSearch(query)}
             aria-label="Refresh Live Hosts"
-            className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center text-cyan-200 hover:bg-white/15"
+            className="w-10 h-10 rounded-xl bg-white/10 border border-[#F5B82E]/35 flex items-center justify-center text-[#FFE07D] hover:bg-white/15"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -246,7 +246,7 @@ export const PkInviteSheet: React.FC<PkInviteSheetProps> = ({
                     src={opp.hostAvatar || DEFAULT_AVATAR_SVG}
                     alt={opp.hostName}
                     referrerPolicy="no-referrer"
-                    className="w-10 h-10 rounded-full object-cover border border-purple-400/70 shrink-0"
+                    className="w-10 h-10 rounded-full object-cover border border-[#F5B82E]/70 shrink-0"
                   />
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-white truncate">{opp.hostName}</div>
@@ -264,7 +264,7 @@ export const PkInviteSheet: React.FC<PkInviteSheetProps> = ({
                     await onSendInvite(opp.streamId, mode, duration);
                     setBusyId(null);
                   }}
-                  className="px-3.5 min-h-[36px] rounded-xl bg-gradient-to-r from-blue-500 to-purple-600 text-[11px] font-bold text-white whitespace-nowrap shrink-0 disabled:opacity-40"
+                  className="px-3.5 min-h-[36px] rounded-xl vm-gloss-red border border-[#FFE07D]/35 text-[11px] font-bold text-white whitespace-nowrap shrink-0 disabled:opacity-40"
                 >
                   {opp.busyInPk ? 'In PK' : busyId === opp.streamId ? 'Sending...' : 'Invite'}
                 </button>
@@ -304,20 +304,20 @@ export const PkIncomingInvitePopup: React.FC<PkIncomingInvitePopupProps> = ({
 
   return (
     <div className="absolute inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-5">
-      <div className="w-full max-w-sm rounded-3xl bg-gradient-to-b from-[#0C1232] to-[#1A0930] border border-cyan-400/60 shadow-[0_0_50px_rgba(168,85,247,0.45)] p-5 text-center space-y-4">
-        <div className="text-[11px] font-bold tracking-[0.2em] text-cyan-300 uppercase">
+      <div className="w-full max-w-sm rounded-3xl bg-gradient-to-b from-[#23060c] to-[#0e0306] border border-[#F5B82E]/70 shadow-[0_0_50px_rgba(229,9,20,0.45)] p-5 text-center space-y-4">
+        <div className="text-[11px] font-bold tracking-[0.2em] text-[#FFE07D] uppercase">
           PK Battle Invitation
         </div>
 
         <div className="relative w-20 h-20 mx-auto">
-          <div className="absolute inset-0 rounded-full bg-gradient-to-r from-blue-500 to-purple-600 blur-md opacity-70" />
+          <div className="absolute inset-0 rounded-full bg-gradient-to-r from-[#E50914] to-[#F5B82E] blur-md opacity-70" />
           <img
             src={battle.hostA.hostAvatar || DEFAULT_AVATAR_SVG}
             alt={battle.hostA.hostName}
             referrerPolicy="no-referrer"
-            className="relative w-20 h-20 rounded-full object-cover border-2 border-cyan-300"
+            className="relative w-20 h-20 rounded-full object-cover border-2 border-[#FFE07D]"
           />
-          <div className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 border-2 border-[#0C1232] flex items-center justify-center text-white">
+          <div className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full vm-gloss-red border-2 border-[#120307] flex items-center justify-center text-[#FFE07D]">
             <Swords className="w-4 h-4" />
           </div>
         </div>
@@ -327,9 +327,9 @@ export const PkIncomingInvitePopup: React.FC<PkIncomingInvitePopupProps> = ({
             {battle.hostA.hostName}
           </h3>
           <p className="text-xs text-zinc-300">
-            challenged you to a <span className="text-cyan-300 font-bold">{battle.mode.toUpperCase()}</span> PK Battle
+            challenged you to a <span className="text-[#FFE07D] font-bold">{battle.mode.toUpperCase()}</span> PK Battle
           </p>
-          <p className="text-[11px] text-purple-200 tabular-nums">
+          <p className="text-[11px] text-[#FF6B77] tabular-nums">
             Duration: {Math.round(battle.durationSeconds / 60) >= 1 ? `${Math.round(battle.durationSeconds / 60)} min` : `${battle.durationSeconds}s`} · Expires in {left}s
           </p>
         </div>
@@ -339,7 +339,7 @@ export const PkIncomingInvitePopup: React.FC<PkIncomingInvitePopupProps> = ({
             type="button"
             disabled={busy}
             onClick={onReject}
-            className="min-h-[44px] rounded-xl bg-white/10 border border-white/15 text-xs font-bold text-zinc-200 hover:bg-white/15 disabled:opacity-50"
+            className="min-h-[44px] rounded-xl vm-gloss-dark-btn text-xs font-bold text-zinc-200 disabled:opacity-50"
           >
             Reject
           </button>
@@ -347,7 +347,7 @@ export const PkIncomingInvitePopup: React.FC<PkIncomingInvitePopupProps> = ({
             type="button"
             disabled={busy}
             onClick={onAccept}
-            className="min-h-[44px] rounded-xl bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-600 text-xs font-extrabold text-white shadow-[0_0_24px_rgba(56,189,248,0.4)] inline-flex items-center justify-center gap-1.5 hover:brightness-110 disabled:opacity-50"
+            className="min-h-[44px] rounded-xl vm-gloss-gold text-xs font-extrabold text-[#1A0904] shadow-[0_0_24px_rgba(245,184,46,0.45)] inline-flex items-center justify-center gap-1.5 hover:brightness-110 disabled:opacity-50"
           >
             <Check className="w-4 h-4" />
             <span>Accept PK</span>

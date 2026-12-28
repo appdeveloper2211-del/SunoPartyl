@@ -720,6 +720,8 @@ export interface PkGiftEvent {
   senderId: string;
   senderName: string;
   senderAvatar: string;
+  recipientUserId?: string;
+  recipientName?: string;
   giftId: string;
   giftName: string;
   giftArt: GiftArtId | string;
@@ -735,6 +737,8 @@ export interface PkTeamGuest {
   avatar?: string;
   muted: boolean;
   camOn: boolean;
+  seatIndex?: number;
+  connected?: boolean;
 }
 
 export interface PkTeamState {

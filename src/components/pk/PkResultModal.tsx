@@ -30,8 +30,8 @@ export const PkResultModal: React.FC<PkResultModalProps> = ({
   const totalReactions = (battle.reactionsA || 0) + (battle.reactionsB || 0);
 
   return (
-    <div className="absolute inset-0 z-[65] bg-black/82 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="w-full max-w-sm rounded-3xl bg-gradient-to-b from-[#0C1338] via-[#130930] to-[#080514] border border-cyan-400/50 shadow-[0_0_60px_rgba(168,85,247,0.45)] p-5 space-y-4 relative overflow-hidden">
+    <div className="absolute inset-0 z-[65] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+      <div className="w-full max-w-sm rounded-3xl bg-gradient-to-b from-[#23060c] via-[#120307] to-[#080204] border border-[#F5B82E]/65 shadow-[0_0_55px_rgba(229,9,20,0.4)] p-5 space-y-4 relative overflow-hidden">
         <button
           type="button"
           onClick={onClose}
@@ -43,10 +43,14 @@ export const PkResultModal: React.FC<PkResultModalProps> = ({
 
         {/* Winner header */}
         <div className="text-center space-y-1.5 pt-1">
-          <div className="w-12 h-12 rounded-2xl mx-auto bg-gradient-to-br from-yellow-400 to-amber-600 flex items-center justify-center shadow-[0_0_24px_rgba(251,191,36,0.65)]">
-            {isDraw ? <Trophy className="w-6 h-6 text-[#080514]" /> : <Crown className="w-6 h-6 text-[#080514]" />}
+          <div className="w-14 h-14 rounded-2xl mx-auto bg-gradient-to-br from-[#FFE07D] via-[#F5B82E] to-[#B45309] flex items-center justify-center shadow-[0_0_28px_rgba(245,184,46,0.65)]">
+            {isDraw ? (
+              <Trophy className="w-7 h-7 text-[#1a0508]" />
+            ) : (
+              <Crown className="w-7 h-7 text-[#1a0508]" />
+            )}
           </div>
-          <h2 className="text-xl font-display font-black text-white">
+          <h2 className="text-xl font-display font-black text-[#FFE07D]">
             {isDraw
               ? 'Epic Draw!'
               : isHost
@@ -55,8 +59,11 @@ export const PkResultModal: React.FC<PkResultModalProps> = ({
                 : 'Battle Complete'
               : `${winnerTeam.hostName} Wins!`}
           </h2>
-          <p className="text-xs text-cyan-200/80">
-            {battle.mode.toUpperCase()} PK Result · {Math.round(battle.durationSeconds / 60) >= 1 ? `${Math.round(battle.durationSeconds / 60)} min` : `${battle.durationSeconds}s`}
+          <p className="text-xs text-zinc-300">
+            {battle.mode.toUpperCase()} PK Result ·{' '}
+            {Math.round(battle.durationSeconds / 60) >= 1
+              ? `${Math.round(battle.durationSeconds / 60)} min`
+              : `${battle.durationSeconds}s`}
           </p>
         </div>
 
@@ -64,31 +71,32 @@ export const PkResultModal: React.FC<PkResultModalProps> = ({
         <div className="grid grid-cols-2 gap-2.5">
           {[battle.hostA, battle.hostB].map((team) => {
             const won = battle.winnerSide === team.side;
+            const isTeamA = team.side === 'A';
             return (
               <div
                 key={team.side}
                 className={`rounded-2xl p-3 text-center border space-y-1.5 ${
-                  team.side === 'A'
-                    ? 'bg-blue-950/60 border-cyan-400/50'
-                    : 'bg-purple-950/60 border-fuchsia-400/50'
-                } ${won ? 'ring-2 ring-yellow-300/80' : ''}`}
+                  isTeamA
+                    ? 'bg-[#2a070f]/80 border-[#FF3847]/65'
+                    : 'bg-[#241905]/80 border-[#F5B82E]/65'
+                } ${won ? 'ring-2 ring-[#FFE07D] shadow-[0_0_20px_rgba(245,184,46,0.35)]' : ''}`}
               >
                 <div className="relative w-12 h-12 mx-auto">
                   <img
                     src={team.hostAvatar || DEFAULT_AVATAR_SVG}
                     alt={team.hostName}
                     referrerPolicy="no-referrer"
-                    className="w-12 h-12 rounded-full object-cover border-2 border-white/60"
+                    className="w-12 h-12 rounded-full object-cover border-2 border-[#FFE07D]/80"
                   />
                   {won && (
-                    <Crown className="w-4 h-4 text-yellow-300 absolute -top-2 left-1/2 -translate-x-1/2 drop-shadow" />
+                    <Crown className="w-4 h-4 text-[#FFE07D] absolute -top-2.5 left-1/2 -translate-x-1/2 drop-shadow" />
                   )}
                 </div>
                 <div className="text-xs font-bold text-white truncate">{team.hostName}</div>
                 <div className="text-lg font-mono font-black text-white tabular-nums">
                   {team.score.toLocaleString()}
                 </div>
-                <div className="text-[10px] font-semibold text-zinc-300">
+                <div className={`text-[10px] font-bold ${isTeamA ? 'text-[#FF6B77]' : 'text-[#FFE07D]'}`}>
                   Team {team.side} {won ? '· Winner' : isDraw ? '· Draw' : ''}
                 </div>
               </div>
@@ -101,16 +109,25 @@ export const PkResultModal: React.FC<PkResultModalProps> = ({
           <div className="grid grid-cols-2 gap-2.5 pt-0.5">
             {[battle.hostA, battle.hostB].map((team) => (
               <div key={`sup-${team.side}`} className="space-y-1">
-                <div className={`text-[10px] font-bold ${team.side === 'A' ? 'text-cyan-300' : 'text-fuchsia-300'}`}>
+                <div
+                  className={`text-[10px] font-bold ${
+                    team.side === 'A' ? 'text-[#FF6B77]' : 'text-[#FFE07D]'
+                  }`}
+                >
                   Top Team {team.side}
                 </div>
                 {team.topContributors.length === 0 ? (
                   <div className="text-[10px] text-zinc-500">No gifts yet</div>
                 ) : (
                   team.topContributors.slice(0, 3).map((c) => (
-                    <div key={c.userId} className="flex items-center justify-between gap-1 text-[10px] text-zinc-200">
+                    <div
+                      key={c.userId}
+                      className="flex items-center justify-between gap-1 text-[10px] text-zinc-200"
+                    >
                       <span className="truncate">{c.username}</span>
-                      <span className="font-mono tabular-nums text-yellow-300 shrink-0">{c.points}</span>
+                      <span className="font-mono tabular-nums text-[#FFE07D] shrink-0">
+                        {c.points}
+                      </span>
                     </div>
                   ))
                 )}
@@ -122,13 +139,13 @@ export const PkResultModal: React.FC<PkResultModalProps> = ({
         {/* Battle summary stats */}
         <div className="flex items-center justify-around text-[11px] text-zinc-300 border-t border-white/10 pt-3">
           <span className="inline-flex items-center gap-1 tabular-nums">
-            <Gift className="w-3.5 h-3.5 text-yellow-300" /> {totalGifts} gifts
+            <Gift className="w-3.5 h-3.5 text-[#FFE07D]" /> {totalGifts} gifts
           </span>
           <span className="inline-flex items-center gap-1 tabular-nums">
-            <Heart className="w-3.5 h-3.5 text-pink-400" /> {totalReactions}
+            <Heart className="w-3.5 h-3.5 text-[#FF3847]" /> {totalReactions}
           </span>
           <span className="inline-flex items-center gap-1 tabular-nums">
-            <Clock className="w-3.5 h-3.5 text-cyan-300" /> {battle.durationSeconds}s
+            <Clock className="w-3.5 h-3.5 text-[#F5B82E]" /> {battle.durationSeconds}s
           </span>
         </div>
 
@@ -136,7 +153,7 @@ export const PkResultModal: React.FC<PkResultModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[42px] rounded-xl bg-white/10 border border-white/15 text-xs font-bold text-white"
+            className="min-h-[44px] rounded-xl vm-gloss-dark-btn text-xs font-bold text-white"
           >
             Close
           </button>
@@ -145,7 +162,7 @@ export const PkResultModal: React.FC<PkResultModalProps> = ({
               type="button"
               disabled={rematchBusy}
               onClick={onRematch}
-              className="min-h-[42px] rounded-xl bg-gradient-to-r from-blue-500 to-purple-600 text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+              className="min-h-[44px] rounded-xl vm-gloss-gold text-xs font-extrabold text-[#1A0904] inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{rematchBusy ? 'Sending...' : 'Rematch'}</span>
@@ -154,7 +171,7 @@ export const PkResultModal: React.FC<PkResultModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[42px] rounded-xl bg-gradient-to-r from-blue-500 to-purple-600 text-xs font-extrabold text-white"
+              className="min-h-[44px] rounded-xl vm-gloss-red text-xs font-extrabold text-white"
             >
               Back to Live
             </button>

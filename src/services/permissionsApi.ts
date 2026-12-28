@@ -337,6 +337,17 @@ export function clearBackendSessionToken() {
   lastSessionParams = null;
 }
 
+function formatBackendFetchError(err: unknown, context: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const isNetworkFailure =
+    err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw);
+  if (isNetworkFailure) {
+    const target = BACKEND_BASE || (typeof window !== 'undefined' ? window.location.origin : 'same-origin');
+    return `Backend unreachable at ${target} while ${context}. Verify the Railway service is running, allows this origin via CORS, and VITE_BACKEND_URL is set correctly.`;
+  }
+  return raw || `Network error while ${context}`;
+}
+
 export async function createBackendSession(params: {
   userId?: string;
   username?: string;
@@ -350,14 +361,19 @@ export async function createBackendSession(params: {
     const fresh = await tokenProvider(false).catch(() => null);
     if (fresh) firebaseIdToken = fresh;
   }
-  const res = await fetch(apiUrl('/api/auth/session'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      ...params,
-      firebaseIdToken: params.sandboxTestId ? undefined : firebaseIdToken || undefined,
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(apiUrl('/api/auth/session'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...params,
+        firebaseIdToken: params.sandboxTestId ? undefined : firebaseIdToken || undefined,
+      }),
+    });
+  } catch (err) {
+    throw new Error(formatBackendFetchError(err, 'creating session'));
+  }
   const data = await safeParseJson<Record<string, unknown>>(res);
   if (!res.ok || !data || typeof data.token !== 'string') {
     const contentType = res.headers.get('content-type') || '';
@@ -506,13 +522,22 @@ export async function createOwnLiveStreamWithStatus(
   if (!authHeader) {
     return { ok: false, status: 401, error: 'Session expired. Please sign in and try again.' };
   }
-  const res = await authFetch('/api/live/streams', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ title, coverTheme, category }),
-  });
+  let res: Response;
+  try {
+    res = await authFetch('/api/live/streams', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ title, coverTheme, category }),
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: formatBackendFetchError(err, 'creating live stream'),
+    };
+  }
   const data = await safeParseJson<{ stream?: ServerLiveStream; error?: string }>(res);
   if (!res.ok || !data?.stream) {
     const contentType = res.headers.get('content-type') || '';
@@ -729,13 +754,22 @@ export async function createServerRoomWithStatus(params: {
   if (!authHeader) {
     return { ok: false, status: 401, error: 'Session expired. Please sign in and try again.' };
   }
-  const res = await authFetch('/api/rooms', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(params),
-  });
+  let res: Response;
+  try {
+    res = await authFetch('/api/rooms', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(params),
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: formatBackendFetchError(err, 'creating party room'),
+    };
+  }
   const data = await safeParseJson<{ room?: ServerRoom; error?: string }>(res);
   if (!res.ok || !data?.room) {
     return {
@@ -2217,6 +2251,8 @@ export async function sendPkGiftApi(params: {
   team: 'A' | 'B';
   giftId: string;
   count?: number;
+  recipientUserId?: string;
+  recipientName?: string;
   idempotencyKey?: string;
 }): Promise<{
   ok: boolean;
@@ -2239,6 +2275,8 @@ export async function sendPkGiftApi(params: {
       team: params.team,
       giftId: params.giftId,
       count: params.count || 1,
+      recipientUserId: params.recipientUserId,
+      recipientName: params.recipientName,
       idempotencyKey: key,
     }),
   });

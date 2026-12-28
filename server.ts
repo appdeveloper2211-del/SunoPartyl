@@ -2040,6 +2040,11 @@ export function createApp(options: CreateAppOptions = {}) {
           origin.startsWith('http://127.0.0.1') ||
           origin === 'capacitor://localhost')
     );
+    const isSunopartyVercelOrigin = Boolean(
+      origin &&
+        (origin === 'https://sunoparty-appdeveloper2211-del.vercel.app' ||
+          /^https:\/\/sunoparty-[a-z0-9-]+-appdeveloper2211-del\.vercel\.app$/i.test(origin))
+    );
     const isVidmateVercelOrigin = Boolean(
       origin && /^https:\/\/vidmate(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(origin)
     );
@@ -2049,6 +2054,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const originAllowed = Boolean(
       origin &&
         (isLocalOrigin ||
+          isSunopartyVercelOrigin ||
           isVidmateVercelOrigin ||
           isAiStudioOrigin ||
           allowedList.includes(origin) ||
@@ -2058,7 +2064,10 @@ export function createApp(options: CreateAppOptions = {}) {
       res.setHeader('Access-Control-Allow-Origin', rawOrigin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Idempotency-Key');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type,Authorization,Idempotency-Key,X-Requested-With'
+      );
       res.setHeader('Access-Control-Max-Age', '86400');
     }
     if (req.method === 'OPTIONS') {
@@ -2884,6 +2893,7 @@ export function createApp(options: CreateAppOptions = {}) {
       if (s.userId === session.userId) s.guestApproved = false;
     });
     stream.viewers = Math.max(1, stream.viewerIds.length);
+    syncStreamGuestsToActivePk(stream.id);
     schedulePersist();
     const enriched = enrichStream(stream);
     broadcastRealtimeEvent('streams_updated', { streamId: stream.id, action: 'leave' });
@@ -3049,18 +3059,21 @@ export function createApp(options: CreateAppOptions = {}) {
       }
       const targetProf = serverProfiles.get(targetId) || sandboxProfiles.get(targetId);
       const targetName = targetProf?.name || String(req.body?.targetUsername || 'Guest');
-      if (
-        !stream.approvedGuests.some((g) => g.userId === targetId) &&
-        !stream.guestInvites.some((inv) => inv.userId === targetId)
-      ) {
-        stream.guestInvites.push({
-          userId: targetId,
-          username: targetName,
-          avatar: targetProf?.avatar || DEFAULT_SVG_AVATAR,
-          invitedBy: actorProf.name,
-          invitedAt: new Date(now).toISOString(),
-        });
+      if (stream.approvedGuests.some((g) => g.userId === targetId)) {
+        res.status(409).json({ error: `${targetName} is already on stage.` });
+        return;
       }
+      if (stream.guestInvites.some((inv) => inv.userId === targetId)) {
+        res.status(409).json({ error: `${targetName} already has a pending invitation.` });
+        return;
+      }
+      stream.guestInvites.push({
+        userId: targetId,
+        username: targetName,
+        avatar: targetProf?.avatar || DEFAULT_SVG_AVATAR,
+        invitedBy: actorProf.name,
+        invitedAt: new Date(now).toISOString(),
+      });
     }
     if (action === 'accept_guest_invite') {
       const invite = stream.guestInvites.find((inv) => inv.userId === session.userId);
@@ -3173,6 +3186,19 @@ export function createApp(options: CreateAppOptions = {}) {
         if (s.userId === tid) s.guestApproved = false;
       });
       stream.viewers = Math.max(1, stream.viewerIds.length);
+    }
+
+    if (
+      action === 'accept_guest_invite' ||
+      action === 'accept_guest' ||
+      action === 'remove_guest' ||
+      action === 'leave_guest' ||
+      action === 'host_mute_guest' ||
+      action === 'guest_camera' ||
+      action === 'guest_mic' ||
+      action === 'block_viewer'
+    ) {
+      syncStreamGuestsToActivePk(stream.id);
     }
 
     schedulePersist();
@@ -6398,13 +6424,45 @@ export function createApp(options: CreateAppOptions = {}) {
     const stream = liveStreams.get(team.streamId);
     if (!stream) return;
     const maxG = Math.max(1, Math.min(4, pkSettingsStore.maxGuestsPerTeam || 4));
-    team.guests = (stream.approvedGuests || []).slice(0, maxG).map((g): PkTeamGuest => ({
+    team.guests = (stream.approvedGuests || []).slice(0, maxG).map((g, idx): PkTeamGuest => ({
       userId: g.userId,
       username: g.username,
       avatar: g.avatar,
       muted: Boolean(g.muted),
       camOn: g.camOn !== false,
+      seatIndex: idx,
+      connected: true,
     }));
+  }
+
+  function syncStreamGuestsToActivePk(streamId: string): void {
+    const now = Date.now();
+    for (const battle of pkBattles.values()) {
+      if (!isBattleOpen(battle)) continue;
+      if (battle.hostA.streamId === streamId) {
+        syncTeamGuestsFromStream(battle.hostA);
+        battle.updatedAt = new Date(now).toISOString();
+        broadcastRealtimeEvent('pk_updated', {
+          battleId: battle.id,
+          status: battle.status,
+          streamAId: battle.hostA.streamId,
+          streamBId: battle.hostB.streamId,
+          battle,
+          serverNow: now,
+        });
+      } else if (battle.hostB.streamId === streamId) {
+        syncTeamGuestsFromStream(battle.hostB);
+        battle.updatedAt = new Date(now).toISOString();
+        broadcastRealtimeEvent('pk_updated', {
+          battleId: battle.id,
+          status: battle.status,
+          streamAId: battle.hostA.streamId,
+          streamBId: battle.hostB.streamId,
+          battle,
+          serverNow: now,
+        });
+      }
+    }
   }
 
   function finalizePkBattle(
@@ -7040,6 +7098,14 @@ export function createApp(options: CreateAppOptions = {}) {
     const pointsAdded = Math.max(1, Math.round(totalCoins * (battle.giftMultiplier || 1)));
     const actorProf = getOrCreateProfile(session.userId, session.username, session.avatar);
     const targetTeam = team === 'A' ? battle.hostA : battle.hostB;
+    // Validate optional recipient (defaults to team host; must belong to the target team)
+    const rawRecipientId = String(req.body?.recipientUserId || '').trim();
+    const matchedGuest = rawRecipientId
+      ? targetTeam.guests.find((g) => g.userId === rawRecipientId)
+      : undefined;
+    const recipientUserId = matchedGuest ? matchedGuest.userId : targetTeam.hostUid;
+    const recipientName = matchedGuest ? matchedGuest.username : targetTeam.hostName;
+
     targetTeam.score += pointsAdded;
     targetTeam.topContributors = upsertContributor(
       targetTeam.topContributors,
@@ -7055,6 +7121,8 @@ export function createApp(options: CreateAppOptions = {}) {
       senderId: session.userId,
       senderName: actorProf.name,
       senderAvatar: actorProf.avatar,
+      recipientUserId,
+      recipientName,
       giftId: gift.id,
       giftName: gift.name,
       giftArt: gift.art,
@@ -7082,8 +7150,8 @@ export function createApp(options: CreateAppOptions = {}) {
         s.comments.push({
           id: `lc-pkg-${now}-${team}-${Math.random().toString(36).slice(2, 5)}`,
           user: actorProf.name,
-          text: `sent ${gift.name} x${qty} to Team ${team} (+${pointsAdded} pts)!`,
-          badge: team === 'A' ? '🔵' : '🟣',
+          text: `sent ${gift.name} x${qty} to ${recipientName} (Team ${team} +${pointsAdded} pts)!`,
+          badge: team === 'A' ? '🔴' : '👑',
           isGift: true,
           giftCombo: qty,
         });
