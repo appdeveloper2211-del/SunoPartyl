@@ -17,6 +17,7 @@ import type {
   PkBattleRecord,
   PkContributor,
   PkGiftEvent,
+  PkTapEvent,
   PkReportRecord,
   PkSettings,
   PkTeamGuest,
@@ -789,11 +790,13 @@ export function createApp(options: CreateAppOptions = {}) {
   const pkHistory: PkBattleRecord[] = [];
   const pkReportsStore: PkReportRecord[] = [];
   const pkGiftIdempotency = new Set<string>();
+  const pkTapIdempotency = new Set<string>();
   let pkSettingsStore: PkSettings = {
     pkEnabled: true,
     defaultDurationSeconds: 300,
-    allowedDurations: [60, 120, 180, 300],
+    allowedDurations: [180, 300, 600],
     giftPointMultiplier: 1,
+    tapPointsPerDoubleTap: 1,
     maxGuestsPerTeam: 4,
     updatedAt: new Date().toISOString(),
     updatedBy: 'system',
@@ -2023,6 +2026,7 @@ export function createApp(options: CreateAppOptions = {}) {
     normalizeOrigin(process.env.APP_URL),
     process.env.RAILWAY_PUBLIC_DOMAIN ? normalizeOrigin(`https://${process.env.RAILWAY_PUBLIC_DOMAIN}`) : '',
     'https://sunoparty-appdeveloper2211-del.vercel.app',
+    'https://lenzo-party-admin-zas1vg.v2.appdeploy.ai',
     'https://vidmate-mauve.vercel.app',
     'https://localhost',
     'capacitor://localhost',
@@ -4703,6 +4707,23 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   });
 
+  app.get('/api/admin/firebase-status', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({
+      ok: true,
+      firebase: {
+        connected: firebaseAdminReady,
+        projectId: process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0373679490',
+        databaseId: process.env.FIRESTORE_DATABASE_ID || 'ai-studio-vidmatelivedesig-22eb7ab2-aecf-4f31-bc8b-50b2621afaa4',
+      },
+      backend: {
+        ok: true,
+        agoraConfigured: Boolean(process.env.AGORA_APP_ID && process.env.AGORA_APP_CERTIFICATE),
+        persistenceConfigured: Boolean(persistencePath),
+        sseConnectedClients: sseClients.size,
+      },
+    });
+  });
+
   // A. Dashboard Overview Metrics
   app.get('/api/admin/dashboard', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
     pruneStaleStreamsAndRooms();
@@ -6405,6 +6426,14 @@ export function createApp(options: CreateAppOptions = {}) {
     'Camera Effects',
   ];
 
+  function recomputeTeamTotalScore(team: PkTeamState): void {
+    const g = typeof team.giftScore === 'number' ? team.giftScore : team.score || 0;
+    const t = typeof team.tapScore === 'number' ? team.tapScore : 0;
+    team.giftScore = g;
+    team.tapScore = t;
+    team.score = g + t;
+  }
+
   function computeWinnerSide(battle: PkBattleRecord): 'A' | 'B' | 'draw' {
     if (battle.hostA.score > battle.hostB.score) return 'A';
     if (battle.hostB.score > battle.hostA.score) return 'B';
@@ -6721,10 +6750,13 @@ export function createApp(options: CreateAppOptions = {}) {
     const allowedDurations =
       pkSettingsStore.allowedDurations && pkSettingsStore.allowedDurations.length > 0
         ? pkSettingsStore.allowedDurations
-        : [60, 120, 180, 300];
+        : [180, 300, 600];
     const durationSeconds = allowedDurations.includes(rawDuration)
       ? rawDuration
       : pkSettingsStore.defaultDurationSeconds;
+    const visibility: 'public' | 'private' =
+      req.body?.visibility === 'private' ? 'private' : 'public';
+    const allowSwitchSide = Boolean(req.body?.allowSwitchSide);
     const rematchOfId = req.body?.rematchOfId ? String(req.body.rematchOfId) : undefined;
 
     const myStream = liveStreams.get(streamId);
@@ -6776,6 +6808,8 @@ export function createApp(options: CreateAppOptions = {}) {
         hostName: myStream.hostName,
         hostAvatar: myStream.hostAvatar,
         score: 0,
+        giftScore: 0,
+        tapScore: 0,
         winStreak: computeHostWinStreak(myStream.hostId),
         ready: true,
         guests: (myStream.approvedGuests || []).slice(0, maxG).map((g) => ({
@@ -6794,6 +6828,8 @@ export function createApp(options: CreateAppOptions = {}) {
         hostName: oppStream.hostName,
         hostAvatar: oppStream.hostAvatar,
         score: 0,
+        giftScore: 0,
+        tapScore: 0,
         winStreak: computeHostWinStreak(oppStream.hostId),
         ready: false,
         guests: (oppStream.approvedGuests || []).slice(0, maxG).map((g) => ({
@@ -6807,6 +6843,10 @@ export function createApp(options: CreateAppOptions = {}) {
       },
       durationSeconds,
       giftMultiplier: pkSettingsStore.giftPointMultiplier || 1,
+      tapPointsPerTap: Math.max(1, Math.min(50, Math.floor(pkSettingsStore.tapPointsPerDoubleTap || 1))),
+      visibility,
+      allowSwitchSide,
+      openMatch: false,
       inviteExpiresAt: now + PK_INVITE_TTL_MS,
       winnerSide: null,
       recentGifts: [],
@@ -6829,6 +6869,495 @@ export function createApp(options: CreateAppOptions = {}) {
       serverNow: now,
     });
     res.status(201).json({ ok: true, battle, serverNow: now });
+  });
+
+  // List open waiting-for-opponent PK matches
+  app.get('/api/pk/open', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    const session = req.vmSession!;
+    const matches: PkBattleRecord[] = [];
+    for (const b of pkBattles.values()) {
+      if (b.status !== 'pending' || !b.openMatch) continue;
+      if (b.visibility === 'private' && b.hostA.hostUid !== session.userId) continue;
+      matches.push(b);
+    }
+    res.json({ matches, serverNow: Date.now() });
+  });
+
+  // Create an open PK match (match host waits on Team A for another eligible live host)
+  app.post('/api/pk/open', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    if (!pkSettingsStore.pkEnabled) {
+      res.status(403).json({ error: 'PK Battles are currently disabled by the administrator.' });
+      return;
+    }
+    const session = req.vmSession!;
+    const streamId = String(req.body?.streamId || '').trim();
+    const requestedMode = String(req.body?.mode || '1v1') as PkBattleMode;
+    const mode: PkBattleMode = VALID_PK_MODES.includes(requestedMode) ? requestedMode : '1v1';
+    const rawDuration = Number(req.body?.durationSeconds || pkSettingsStore.defaultDurationSeconds);
+    const allowedDurations =
+      pkSettingsStore.allowedDurations && pkSettingsStore.allowedDurations.length > 0
+        ? pkSettingsStore.allowedDurations
+        : [180, 300, 600];
+    const durationSeconds = allowedDurations.includes(rawDuration)
+      ? rawDuration
+      : pkSettingsStore.defaultDurationSeconds;
+    const visibility: 'public' | 'private' =
+      req.body?.visibility === 'private' ? 'private' : 'public';
+    const allowSwitchSide = Boolean(req.body?.allowSwitchSide);
+
+    const myStream = liveStreams.get(streamId);
+    if (!myStream || !myStream.isLive) {
+      res.status(404).json({ error: 'Your live stream must be active to start a PK match.' });
+      return;
+    }
+    if (myStream.hostId !== session.userId) {
+      res.status(403).json({ error: 'Only the broadcast host can start a PK match.' });
+      return;
+    }
+    const myBusy = findOpenBattleForHostOrStream(myStream.hostId, myStream.id);
+    if (myBusy) {
+      res.status(409).json({
+        error: 'You already have an active or pending PK match. Resolve or cancel it first.',
+        battleId: myBusy.id,
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const id = `pk-${now}-${crypto.randomBytes(3).toString('hex')}`;
+    const maxG = Math.max(1, Math.min(4, pkSettingsStore.maxGuestsPerTeam || 4));
+    const battle: PkBattleRecord = {
+      id,
+      mode,
+      status: 'pending',
+      hostA: {
+        side: 'A',
+        streamId: myStream.id,
+        hostUid: myStream.hostId,
+        hostName: myStream.hostName,
+        hostAvatar: myStream.hostAvatar,
+        score: 0,
+        giftScore: 0,
+        tapScore: 0,
+        winStreak: computeHostWinStreak(myStream.hostId),
+        ready: true,
+        guests: (myStream.approvedGuests || []).slice(0, maxG).map((g) => ({
+          userId: g.userId,
+          username: g.username,
+          avatar: g.avatar,
+          muted: Boolean(g.muted),
+          camOn: g.camOn !== false,
+        })),
+        topContributors: [],
+      },
+      hostB: {
+        side: 'B',
+        streamId: '',
+        hostUid: '',
+        hostName: 'Waiting for opponent...',
+        hostAvatar: '',
+        score: 0,
+        giftScore: 0,
+        tapScore: 0,
+        winStreak: 0,
+        ready: false,
+        guests: [],
+        topContributors: [],
+      },
+      durationSeconds,
+      giftMultiplier: pkSettingsStore.giftPointMultiplier || 1,
+      tapPointsPerTap: Math.max(1, Math.min(50, Math.floor(pkSettingsStore.tapPointsPerDoubleTap || 1))),
+      visibility,
+      allowSwitchSide,
+      openMatch: true,
+      inviteExpiresAt: now + PK_INVITE_TTL_MS * 3,
+      winnerSide: null,
+      recentGifts: [],
+      reactionsA: 0,
+      reactionsB: 0,
+      createdByUid: session.userId,
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    };
+    pkBattles.set(battle.id, battle);
+    schedulePersist(true);
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: '',
+      battle,
+      serverNow: now,
+    });
+    res.status(201).json({ ok: true, battle, serverNow: now });
+  });
+
+  // Join an open PK match as opponent (STRICT: match owner cannot join their own match!)
+  app.post('/api/pk/battles/:id/join', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    const session = req.vmSession!;
+    const battle = pkBattles.get(String(req.params.id));
+    if (!battle || battle.status !== 'pending' || !battle.openMatch) {
+      res.status(404).json({ error: 'Open PK match not found or already started.' });
+      return;
+    }
+    const streamId = String(req.body?.streamId || '').trim();
+    const joinStream = liveStreams.get(streamId);
+    if (!joinStream || !joinStream.isLive) {
+      res.status(404).json({ error: 'You must be live to join a PK match.' });
+      return;
+    }
+    if (joinStream.hostId !== session.userId) {
+      res.status(403).json({ error: 'Only your own live broadcast can join this PK match.' });
+      return;
+    }
+    if (
+      battle.createdByUid === session.userId ||
+      battle.hostA.hostUid === session.userId ||
+      battle.hostA.streamId === joinStream.id
+    ) {
+      res.status(403).json({ error: 'Match owner cannot join their own PK match as opponent.' });
+      return;
+    }
+    if (battle.hostB.hostUid) {
+      res.status(409).json({ error: 'This PK match already has an opponent.' });
+      return;
+    }
+    const busy = findOpenBattleForHostOrStream(joinStream.hostId, joinStream.id);
+    if (busy) {
+      res.status(409).json({ error: 'You are already in another active or pending PK match.' });
+      return;
+    }
+
+    const hostAStream = liveStreams.get(battle.hostA.streamId);
+    if (!hostAStream?.isLive) {
+      finalizePkBattle(battle, 'cancelled');
+      res.status(409).json({ error: 'The host ended their live stream before the match began.' });
+      return;
+    }
+
+    const now = Date.now();
+    const maxG = Math.max(1, Math.min(4, pkSettingsStore.maxGuestsPerTeam || 4));
+    battle.hostB = {
+      side: 'B',
+      streamId: joinStream.id,
+      hostUid: joinStream.hostId,
+      hostName: joinStream.hostName,
+      hostAvatar: joinStream.hostAvatar,
+      score: 0,
+      giftScore: 0,
+      tapScore: 0,
+      winStreak: computeHostWinStreak(joinStream.hostId),
+      ready: true,
+      guests: (joinStream.approvedGuests || []).slice(0, maxG).map((g) => ({
+        userId: g.userId,
+        username: g.username,
+        avatar: g.avatar,
+        muted: Boolean(g.muted),
+        camOn: g.camOn !== false,
+      })),
+      topContributors: [],
+    };
+    battle.openMatch = false;
+    battle.status = 'countdown';
+    battle.countdownEndsAt = now + PK_COUNTDOWN_MS;
+    battle.updatedAt = new Date(now).toISOString();
+    syncTeamGuestsFromStream(battle.hostA);
+    syncTeamGuestsFromStream(battle.hostB);
+    schedulePersist(true);
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: battle.hostB.streamId,
+      battle,
+      serverNow: now,
+    });
+    res.json({ ok: true, battle, serverNow: now });
+  });
+
+  // Random Opponent Matching (joins an eligible public open match or invites an eligible live host)
+  app.post('/api/pk/random-match', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    if (!pkSettingsStore.pkEnabled) {
+      res.status(403).json({ error: 'PK Battles are currently disabled.' });
+      return;
+    }
+    const session = req.vmSession!;
+    const streamId = String(req.body?.streamId || '').trim();
+    const myStream = liveStreams.get(streamId);
+    if (!myStream || !myStream.isLive || myStream.hostId !== session.userId) {
+      res.status(404).json({ error: 'Start your live stream first to match a random opponent.' });
+      return;
+    }
+    if (findOpenBattleForHostOrStream(myStream.hostId, myStream.id)) {
+      res.status(409).json({ error: 'You already have an active or pending PK match.' });
+      return;
+    }
+
+    // 1. Prefer joining an existing public open match created by someone else
+    const openCandidates = Array.from(pkBattles.values()).filter(
+      (b) =>
+        b.status === 'pending' &&
+        b.openMatch &&
+        b.visibility !== 'private' &&
+        b.createdByUid !== session.userId &&
+        b.hostA.hostUid !== session.userId &&
+        b.hostA.streamId !== myStream.id &&
+        liveStreams.get(b.hostA.streamId)?.isLive
+    );
+    if (openCandidates.length > 0) {
+      const picked = openCandidates[Math.floor(Math.random() * openCandidates.length)];
+      const now = Date.now();
+      const maxG = Math.max(1, Math.min(4, pkSettingsStore.maxGuestsPerTeam || 4));
+      picked.hostB = {
+        side: 'B',
+        streamId: myStream.id,
+        hostUid: myStream.hostId,
+        hostName: myStream.hostName,
+        hostAvatar: myStream.hostAvatar,
+        score: 0,
+        giftScore: 0,
+        tapScore: 0,
+        winStreak: computeHostWinStreak(myStream.hostId),
+        ready: true,
+        guests: (myStream.approvedGuests || []).slice(0, maxG).map((g) => ({
+          userId: g.userId,
+          username: g.username,
+          avatar: g.avatar,
+          muted: Boolean(g.muted),
+          camOn: g.camOn !== false,
+        })),
+        topContributors: [],
+      };
+      picked.openMatch = false;
+      picked.status = 'countdown';
+      picked.countdownEndsAt = now + PK_COUNTDOWN_MS;
+      picked.updatedAt = new Date(now).toISOString();
+      syncTeamGuestsFromStream(picked.hostA);
+      syncTeamGuestsFromStream(picked.hostB);
+      schedulePersist(true);
+      broadcastRealtimeEvent('pk_updated', {
+        battleId: picked.id,
+        status: picked.status,
+        streamAId: picked.hostA.streamId,
+        streamBId: picked.hostB.streamId,
+        battle: picked,
+        serverNow: now,
+      });
+      res.status(200).json({ ok: true, matched: 'joined_open', battle: picked, serverNow: now });
+      return;
+    }
+
+    // 2. Otherwise invite a random eligible live host (never self)
+    const eligibleStreams = Array.from(liveStreams.values()).filter(
+      (s) =>
+        s.isLive &&
+        s.hostId !== session.userId &&
+        s.id !== myStream.id &&
+        !findOpenBattleForHostOrStream(s.hostId, s.id)
+    );
+    if (eligibleStreams.length === 0) {
+      res.status(404).json({
+        error: 'No other eligible live opponents are available right now. Try creating an open match to wait.',
+      });
+      return;
+    }
+    const opp = eligibleStreams[Math.floor(Math.random() * eligibleStreams.length)];
+    const rawDuration = Number(req.body?.durationSeconds || pkSettingsStore.defaultDurationSeconds);
+    const allowedDurations = pkSettingsStore.allowedDurations?.length
+      ? pkSettingsStore.allowedDurations
+      : [180, 300, 600];
+    const durationSeconds = allowedDurations.includes(rawDuration)
+      ? rawDuration
+      : pkSettingsStore.defaultDurationSeconds;
+    const requestedMode = String(req.body?.mode || '1v1') as PkBattleMode;
+    const mode: PkBattleMode = VALID_PK_MODES.includes(requestedMode) ? requestedMode : '1v1';
+    const now = Date.now();
+    const id = `pk-${now}-${crypto.randomBytes(3).toString('hex')}`;
+    const battle: PkBattleRecord = {
+      id,
+      mode,
+      status: 'pending',
+      hostA: {
+        side: 'A',
+        streamId: myStream.id,
+        hostUid: myStream.hostId,
+        hostName: myStream.hostName,
+        hostAvatar: myStream.hostAvatar,
+        score: 0,
+        giftScore: 0,
+        tapScore: 0,
+        winStreak: computeHostWinStreak(myStream.hostId),
+        ready: true,
+        guests: [],
+        topContributors: [],
+      },
+      hostB: {
+        side: 'B',
+        streamId: opp.id,
+        hostUid: opp.hostId,
+        hostName: opp.hostName,
+        hostAvatar: opp.hostAvatar,
+        score: 0,
+        giftScore: 0,
+        tapScore: 0,
+        winStreak: computeHostWinStreak(opp.hostId),
+        ready: false,
+        guests: [],
+        topContributors: [],
+      },
+      durationSeconds,
+      giftMultiplier: pkSettingsStore.giftPointMultiplier || 1,
+      tapPointsPerTap: Math.max(1, Math.min(50, Math.floor(pkSettingsStore.tapPointsPerDoubleTap || 1))),
+      visibility: 'public',
+      allowSwitchSide: Boolean(req.body?.allowSwitchSide),
+      openMatch: false,
+      inviteExpiresAt: now + PK_INVITE_TTL_MS,
+      winnerSide: null,
+      recentGifts: [],
+      reactionsA: 0,
+      reactionsB: 0,
+      createdByUid: session.userId,
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    };
+    syncTeamGuestsFromStream(battle.hostA);
+    syncTeamGuestsFromStream(battle.hostB);
+    pkBattles.set(battle.id, battle);
+    schedulePersist(true);
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: battle.hostB.streamId,
+      battle,
+      serverNow: now,
+    });
+    res.status(201).json({ ok: true, matched: 'invited', battle, serverNow: now });
+  });
+
+  // Update PK battle live rule (e.g. allowSwitchSide — host A only)
+  app.post('/api/pk/battles/:id/settings', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const battle = pkBattles.get(String(req.params.id));
+    if (!battle || !isBattleOpen(battle)) {
+      res.status(404).json({ error: 'Active PK battle not found.' });
+      return;
+    }
+    if (battle.hostA.hostUid !== session.userId && battle.createdByUid !== session.userId) {
+      res.status(403).json({ error: 'Only the match host can change match settings.' });
+      return;
+    }
+    if (typeof req.body?.allowSwitchSide === 'boolean') {
+      battle.allowSwitchSide = req.body.allowSwitchSide;
+    }
+    battle.updatedAt = new Date().toISOString();
+    schedulePersist(true);
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: battle.hostB.streamId,
+      battle,
+      serverNow: Date.now(),
+    });
+    res.json({ ok: true, battle });
+  });
+
+  // Switch Side (prevents duplicate participants & score corruption; disabled during active match unless enabled by host)
+  app.post('/api/pk/battles/:id/switch-side', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    const session = req.vmSession!;
+    const battle = pkBattles.get(String(req.params.id));
+    if (!battle || !isBattleOpen(battle)) {
+      res.status(404).json({ error: 'Open PK battle not found.' });
+      return;
+    }
+    if (
+      (battle.status === 'active' || battle.status === 'countdown') &&
+      !battle.allowSwitchSide
+    ) {
+      res.status(403).json({
+        error: 'Switching sides is locked during an active battle unless enabled by the match host.',
+      });
+      return;
+    }
+    const uid = session.userId;
+    const isHostA = battle.hostA.hostUid === uid;
+    const isHostB = battle.hostB.hostUid === uid;
+    const inGuestsA = battle.hostA.guests.findIndex((g) => g.userId === uid);
+    const inGuestsB = battle.hostB.guests.findIndex((g) => g.userId === uid);
+
+    if (!isHostA && !isHostB && inGuestsA === -1 && inGuestsB === -1) {
+      res.status(403).json({ error: 'Only battle participants can switch sides.' });
+      return;
+    }
+    if ((isHostA || isHostB) && (!battle.hostA.hostUid || !battle.hostB.hostUid)) {
+      res.status(409).json({ error: 'Wait for an opponent before switching sides.' });
+      return;
+    }
+
+    const now = Date.now();
+    if (isHostA || isHostB) {
+      // Atomic host swap: swaps team identities & guest lists while keeping scores strictly attributed to their teams
+      const tempA = {
+        streamId: battle.hostA.streamId,
+        hostUid: battle.hostA.hostUid,
+        hostName: battle.hostA.hostName,
+        hostAvatar: battle.hostA.hostAvatar,
+        winStreak: battle.hostA.winStreak,
+        guests: battle.hostA.guests,
+      };
+      battle.hostA.streamId = battle.hostB.streamId;
+      battle.hostA.hostUid = battle.hostB.hostUid;
+      battle.hostA.hostName = battle.hostB.hostName;
+      battle.hostA.hostAvatar = battle.hostB.hostAvatar;
+      battle.hostA.winStreak = battle.hostB.winStreak;
+      battle.hostA.guests = battle.hostB.guests;
+
+      battle.hostB.streamId = tempA.streamId;
+      battle.hostB.hostUid = tempA.hostUid;
+      battle.hostB.hostName = tempA.hostName;
+      battle.hostB.hostAvatar = tempA.hostAvatar;
+      battle.hostB.winStreak = tempA.winStreak;
+      battle.hostB.guests = tempA.guests;
+    } else if (inGuestsA !== -1) {
+      const maxG = Math.max(1, Math.min(4, pkSettingsStore.maxGuestsPerTeam || 4));
+      if (battle.hostB.guests.length >= maxG) {
+        res.status(409).json({ error: 'Team B guest seats are full.' });
+        return;
+      }
+      const [guest] = battle.hostA.guests.splice(inGuestsA, 1);
+      if (!battle.hostB.guests.some((g) => g.userId === guest.userId)) {
+        battle.hostB.guests.push({ ...guest, seatIndex: battle.hostB.guests.length });
+      }
+    } else if (inGuestsB !== -1) {
+      const maxG = Math.max(1, Math.min(4, pkSettingsStore.maxGuestsPerTeam || 4));
+      if (battle.hostA.guests.length >= maxG) {
+        res.status(409).json({ error: 'Team A guest seats are full.' });
+        return;
+      }
+      const [guest] = battle.hostB.guests.splice(inGuestsB, 1);
+      if (!battle.hostA.guests.some((g) => g.userId === guest.userId)) {
+        battle.hostA.guests.push({ ...guest, seatIndex: battle.hostA.guests.length });
+      }
+    }
+
+    battle.updatedAt = new Date(now).toISOString();
+    schedulePersist(true);
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: battle.hostB.streamId,
+      switchedBy: uid,
+      battle,
+      serverNow: now,
+    });
+    res.json({ ok: true, battle, serverNow: now });
   });
 
   // Accept / Reject / Cancel PK Invitation
@@ -7006,6 +7535,8 @@ export function createApp(options: CreateAppOptions = {}) {
         hostName: myStream.hostName,
         hostAvatar: myStream.hostAvatar,
         score: 0,
+        giftScore: 0,
+        tapScore: 0,
         winStreak: computeHostWinStreak(myStream.hostId),
         ready: true,
         guests: [],
@@ -7018,6 +7549,8 @@ export function createApp(options: CreateAppOptions = {}) {
         hostName: oppStream.hostName,
         hostAvatar: oppStream.hostAvatar,
         score: 0,
+        giftScore: 0,
+        tapScore: 0,
         winStreak: computeHostWinStreak(oppStream.hostId),
         ready: false,
         guests: [],
@@ -7025,6 +7558,10 @@ export function createApp(options: CreateAppOptions = {}) {
       },
       durationSeconds: prev.durationSeconds || pkSettingsStore.defaultDurationSeconds,
       giftMultiplier: pkSettingsStore.giftPointMultiplier || 1,
+      tapPointsPerTap: pkSettingsStore.tapPointsPerDoubleTap || 1,
+      visibility: prev.visibility || 'public',
+      allowSwitchSide: false,
+      openMatch: false,
       inviteExpiresAt: now + PK_INVITE_TTL_MS,
       winnerSide: null,
       recentGifts: [],
@@ -7126,7 +7663,8 @@ export function createApp(options: CreateAppOptions = {}) {
     const recipientUserId = matchedGuest ? matchedGuest.userId : targetTeam.hostUid;
     const recipientName = matchedGuest ? matchedGuest.username : targetTeam.hostName;
 
-    targetTeam.score += pointsAdded;
+    targetTeam.giftScore = (typeof targetTeam.giftScore === 'number' ? targetTeam.giftScore : targetTeam.score || 0) + pointsAdded;
+    recomputeTeamTotalScore(targetTeam);
     targetTeam.topContributors = upsertContributor(
       targetTeam.topContributors,
       session.userId,
@@ -7203,7 +7741,84 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   });
 
-  // Real-time PK Heart / Reaction burst (free — never deducts coins or adds paid-gift PK score)
+  // Server-authoritative, idempotent Double-Tap PK Score event (NO coins deducted, separate from giftScore!)
+  app.post('/api/pk/battles/:id/tap', requireSession, (req: AuthedRequest, res: Response) => {
+    tickPkTimers();
+    const session = req.vmSession!;
+    const battle = pkBattles.get(String(req.params.id));
+    if (!battle || battle.status !== 'active') {
+      res.status(409).json({ error: 'Active PK battle not found or already ended.' });
+      return;
+    }
+    const team = req.body?.team === 'B' ? 'B' : req.body?.team === 'A' ? 'A' : null;
+    if (!team) {
+      res.status(400).json({ error: 'Target team must be A or B.' });
+      return;
+    }
+    const rawIdemp = String(req.headers['idempotency-key'] || req.body?.idempotencyKey || '').trim();
+    const scopedIdempKey = rawIdemp ? `pk-tap:${session.userId}:${battle.id}:${rawIdemp}` : '';
+    if (scopedIdempKey && pkTapIdempotency.has(scopedIdempKey)) {
+      res.status(200).json({
+        ok: true,
+        duplicate: true,
+        battle,
+        serverNow: Date.now(),
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const inc = Math.max(1, Math.min(10, Math.floor(Number(req.body?.count || 1))));
+    const perTap = Math.max(1, Math.min(50, Math.floor(battle.tapPointsPerTap || pkSettingsStore.tapPointsPerDoubleTap || 1)));
+    const pointsAdded = inc * perTap;
+    const targetTeam = team === 'A' ? battle.hostA : battle.hostB;
+
+    if (typeof targetTeam.giftScore !== 'number') {
+      targetTeam.giftScore = Math.max(0, (targetTeam.score || 0) - (targetTeam.tapScore || 0));
+    }
+    targetTeam.tapScore = (targetTeam.tapScore || 0) + pointsAdded;
+    recomputeTeamTotalScore(targetTeam);
+    if (team === 'A') battle.reactionsA += inc;
+    else battle.reactionsB += inc;
+    battle.updatedAt = new Date(now).toISOString();
+
+    if (scopedIdempKey) {
+      pkTapIdempotency.add(scopedIdempKey);
+      if (pkTapIdempotency.size > 10000) {
+        const first = pkTapIdempotency.values().next().value;
+        if (first) pkTapIdempotency.delete(first);
+      }
+    }
+
+    const tapEvent: PkTapEvent = {
+      id: `pkt-${now}-${crypto.randomBytes(2).toString('hex')}`,
+      team,
+      senderId: session.userId,
+      count: inc,
+      pointsAdded,
+      timestamp: now,
+    };
+
+    schedulePersist(true);
+    broadcastRealtimeEvent('pk_updated', {
+      battleId: battle.id,
+      status: battle.status,
+      streamAId: battle.hostA.streamId,
+      streamBId: battle.hostB.streamId,
+      tapEvent,
+      battle,
+      serverNow: now,
+    });
+    res.json({
+      ok: true,
+      pointsAdded,
+      tapEvent,
+      battle,
+      serverNow: now,
+    });
+  });
+
+  // Real-time PK Heart / Reaction burst (kept for backward compatibility — never deducts coins or adds gift score)
   app.post('/api/pk/battles/:id/reaction', requireSession, (req: AuthedRequest, res: Response) => {
     const battle = pkBattles.get(String(req.params.id));
     if (!battle || battle.status !== 'active') {
@@ -7317,6 +7932,9 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     if (typeof body.giftPointMultiplier === 'number' && Number.isFinite(body.giftPointMultiplier)) {
       pkSettingsStore.giftPointMultiplier = Math.max(0.5, Math.min(10, Number(body.giftPointMultiplier.toFixed(2))));
+    }
+    if (typeof body.tapPointsPerDoubleTap === 'number' && Number.isFinite(body.tapPointsPerDoubleTap)) {
+      pkSettingsStore.tapPointsPerDoubleTap = Math.max(1, Math.min(50, Math.floor(body.tapPointsPerDoubleTap)));
     }
     if (typeof body.maxGuestsPerTeam === 'number' && Number.isFinite(body.maxGuestsPerTeam)) {
       pkSettingsStore.maxGuestsPerTeam = Math.max(1, Math.min(4, Math.floor(body.maxGuestsPerTeam)));

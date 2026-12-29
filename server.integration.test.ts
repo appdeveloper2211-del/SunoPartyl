@@ -2197,8 +2197,79 @@ async function runTests() {
           'Team B Top Gifters contains real sender'
         );
 
+        // Verify default PK config durations include 3 / 5 (default) / 10 min
+        assert.equal(cfgRes.body.settings.defaultDurationSeconds, 300, 'Default PK duration is 5 minutes');
+        for (const dur of [180, 300, 600]) {
+          assert.ok(
+            cfgRes.body.settings.allowedDurations.includes(dur),
+            `Allowed PK durations includes ${dur}s`
+          );
+        }
+
+        // Server-authoritative, idempotent Double-Tap PK tap-score (separate from giftScore, zero coins deducted)
+        const giftScoreABeforeTap = giftTeamB.body.battle.hostA.giftScore as number;
+        const tapScoreABefore = (giftTeamB.body.battle.hostA.tapScore || 0) as number;
+        const totalScoreABeforeTap = giftTeamB.body.battle.hostA.score as number;
+        const tapRes1 = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/tap`, {
+          method: 'POST',
+          token: sFan.body.token,
+          headers: { 'Idempotency-Key': 'pk-tap-idem-001' },
+          body: { team: 'A', count: 3 },
+        });
+        assert.equal(tapRes1.status, 200, 'Double-tap tap-score accepted');
+        assert.equal(tapRes1.body.pointsAdded, 3, 'Double-tap added 3 tap points');
+        assert.equal(tapRes1.body.battle.hostA.tapScore, tapScoreABefore + 3, 'tapScore incremented separately');
+        assert.equal(tapRes1.body.battle.hostA.giftScore, giftScoreABeforeTap, 'giftScore untouched by double-tap');
+        assert.equal(tapRes1.body.battle.hostA.score, totalScoreABeforeTap + 3, 'Total score equals giftScore + tapScore');
+
+        // Duplicate tap Idempotency-Key must NOT double-score
+        const tapResDup = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/tap`, {
+          method: 'POST',
+          token: sFan.body.token,
+          headers: { 'Idempotency-Key': 'pk-tap-idem-001' },
+          body: { team: 'A', count: 3 },
+        });
+        assert.equal(tapResDup.status, 200);
+        assert.equal(tapResDup.body.duplicate, true, 'Duplicate double-tap blocked');
+        assert.equal(tapResDup.body.battle.hostA.score, totalScoreABeforeTap + 3, 'Duplicate tap did not double-score');
+
+        // Switch Side must be locked (403) during active battle until host enables allowSwitchSide
+        const switchLockedRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/switch-side`, {
+          method: 'POST',
+          token: sA.body.token,
+        });
+        assert.equal(switchLockedRes.status, 403, 'Switch Side locked by default during active battle');
+
+        const unlockRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/settings`, {
+          method: 'POST',
+          token: sA.body.token,
+          body: { allowSwitchSide: true },
+        });
+        assert.equal(unlockRes.status, 200, 'Host enabled allowSwitchSide');
+        assert.equal(unlockRes.body.battle.allowSwitchSide, true);
+
+        const switchOkRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/switch-side`, {
+          method: 'POST',
+          token: sA.body.token,
+        });
+        assert.equal(switchOkRes.status, 200, 'Atomic Switch Side succeeded');
+        assert.equal(switchOkRes.body.battle.hostA.hostUid, 'uid-pk-b', 'Host B moved to Team A');
+        assert.equal(switchOkRes.body.battle.hostB.hostUid, 'uid-pk-a', 'Host A moved to Team B');
+        assert.notEqual(
+          switchOkRes.body.battle.hostA.hostUid,
+          switchOkRes.body.battle.hostB.hostUid,
+          'No duplicate host after Switch Side'
+        );
+        // Swap back so Team A remains uid-pk-a for winner assertion below
+        const switchBackRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/switch-side`, {
+          method: 'POST',
+          token: sA.body.token,
+        });
+        assert.equal(switchBackRes.status, 200);
+        assert.equal(switchBackRes.body.battle.hostA.hostUid, 'uid-pk-a');
+
         // Failed gift (insufficient coins) must NOT increase PK score
-        const scoreBBeforeFail = giftTeamB.body.battle.hostB.score as number;
+        const scoreBBeforeFail = switchBackRes.body.battle.hostB.score as number;
         const failGift = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/gift`, {
           method: 'POST',
           token: sFan.body.token,
@@ -2208,6 +2279,40 @@ async function runTests() {
         assert.equal(failGift.status, 400, 'Over-budget PK gift rejected');
         const afterFailBattle = (await jsonFetch(pkBase, `/api/pk/battles/${battleId}`)).body.battle;
         assert.equal(afterFailBattle.hostB.score, scoreBBeforeFail, 'Failed gift did not increase PK score');
+
+        // Open PK match creation + owner cannot join own match (403) + random match never matches self
+        const openRes = await jsonFetch(pkBase, '/api/pk/open', {
+          method: 'POST',
+          token: sC.body.token,
+          body: { streamId: streamC, mode: '1v1', durationSeconds: 300, visibility: 'public', allowSwitchSide: false },
+        });
+        assert.equal(openRes.status, 201, 'Open PK match created');
+        const openBattleId = openRes.body.battle.id as string;
+        assert.equal(openRes.body.battle.openMatch, true);
+        assert.equal(openRes.body.battle.status, 'pending');
+
+        const selfJoinRes = await jsonFetch(pkBase, `/api/pk/battles/${openBattleId}/join`, {
+          method: 'POST',
+          token: sC.body.token,
+          body: { streamId: streamC },
+        });
+        assert.equal(selfJoinRes.status, 403, 'Match owner blocked from joining own PK match');
+
+        // Clean up Host C open match before checking admin metrics
+        const cancelOpenRes = await jsonFetch(pkBase, `/api/pk/battles/${openBattleId}/respond`, {
+          method: 'POST',
+          token: sC.body.token,
+          body: { decision: 'cancel' },
+        });
+        assert.equal(cancelOpenRes.status, 200);
+
+        // Random match when no eligible opponent is free must NOT match self (404)
+        const randomAloneRes = await jsonFetch(pkBase, '/api/pk/random-match', {
+          method: 'POST',
+          token: sC.body.token,
+          body: { streamId: streamC, mode: '1v1', durationSeconds: 300, allowSwitchSide: false },
+        });
+        assert.equal(randomAloneRes.status, 404, 'Random match returns 404 instead of matching self');
 
         const reportRes = await jsonFetch(pkBase, `/api/pk/battles/${battleId}/report`, {
           method: 'POST',

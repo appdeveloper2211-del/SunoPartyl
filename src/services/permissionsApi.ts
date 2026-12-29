@@ -2190,19 +2190,152 @@ export async function sendPkInviteApi(params: {
   opponentStreamId: string;
   mode: PkBattleMode;
   durationSeconds?: number;
+  visibility?: 'public' | 'private';
+  allowSwitchSide?: boolean;
   rematchOfId?: string;
 }): Promise<{ ok: boolean; error?: string; battle?: PkBattleRecord; serverNow?: number }> {
-  const res = await authFetch('/api/pk/invite', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  const json = (await safeParseJson<{
-    error?: string;
-    battle?: PkBattleRecord;
-    serverNow?: number;
-  }>(res)) || {};
-  return { ok: res.ok, error: json.error, battle: json.battle, serverNow: json.serverNow };
+  try {
+    const res = await authFetch('/api/pk/invite', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await safeParseJson<{
+      error?: string;
+      battle?: PkBattleRecord;
+      serverNow?: number;
+    }>(res)) || {};
+    return { ok: res.ok, error: json.error, battle: json.battle, serverNow: json.serverNow };
+  } catch (err) {
+    return { ok: false, error: formatBackendFetchError(err, 'sending PK invite') };
+  }
+}
+
+export async function createOpenPkMatchApi(params: {
+  streamId: string;
+  mode: PkBattleMode;
+  durationSeconds: number;
+  visibility: 'public' | 'private';
+  allowSwitchSide: boolean;
+}): Promise<{ ok: boolean; error?: string; battle?: PkBattleRecord; serverNow?: number }> {
+  try {
+    const res = await authFetch('/api/pk/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await safeParseJson<{
+      error?: string;
+      battle?: PkBattleRecord;
+      serverNow?: number;
+    }>(res)) || {};
+    return { ok: res.ok, error: json.error, battle: json.battle, serverNow: json.serverNow };
+  } catch (err) {
+    return { ok: false, error: formatBackendFetchError(err, 'starting open PK match') };
+  }
+}
+
+export async function fetchOpenPkMatchesApi(): Promise<PkBattleRecord[]> {
+  try {
+    const res = await authFetch('/api/pk/open');
+    if (!res.ok) return [];
+    const json = (await safeParseJson<{ matches?: PkBattleRecord[] }>(res)) || {};
+    return Array.isArray(json.matches) ? json.matches : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function joinOpenPkMatchApi(
+  battleId: string,
+  streamId: string
+): Promise<{ ok: boolean; error?: string; battle?: PkBattleRecord; serverNow?: number }> {
+  try {
+    const res = await authFetch(`/api/pk/battles/${encodeURIComponent(battleId)}/join`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ streamId }),
+    });
+    const json = (await safeParseJson<{
+      error?: string;
+      battle?: PkBattleRecord;
+      serverNow?: number;
+    }>(res)) || {};
+    return { ok: res.ok, error: json.error, battle: json.battle, serverNow: json.serverNow };
+  } catch (err) {
+    return { ok: false, error: formatBackendFetchError(err, 'joining PK match') };
+  }
+}
+
+export async function randomPkMatchApi(params: {
+  streamId: string;
+  mode: PkBattleMode;
+  durationSeconds: number;
+  allowSwitchSide: boolean;
+}): Promise<{
+  ok: boolean;
+  matched?: 'joined_open' | 'invited';
+  error?: string;
+  battle?: PkBattleRecord;
+  serverNow?: number;
+}> {
+  try {
+    const res = await authFetch('/api/pk/random-match', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await safeParseJson<{
+      matched?: 'joined_open' | 'invited';
+      error?: string;
+      battle?: PkBattleRecord;
+      serverNow?: number;
+    }>(res)) || {};
+    return {
+      ok: res.ok,
+      matched: json.matched,
+      error: json.error,
+      battle: json.battle,
+      serverNow: json.serverNow,
+    };
+  } catch (err) {
+    return { ok: false, error: formatBackendFetchError(err, 'matching random opponent') };
+  }
+}
+
+export async function switchPkSideApi(
+  battleId: string
+): Promise<{ ok: boolean; error?: string; battle?: PkBattleRecord; serverNow?: number }> {
+  try {
+    const res = await authFetch(`/api/pk/battles/${encodeURIComponent(battleId)}/switch-side`, {
+      method: 'POST',
+    });
+    const json = (await safeParseJson<{
+      error?: string;
+      battle?: PkBattleRecord;
+      serverNow?: number;
+    }>(res)) || {};
+    return { ok: res.ok, error: json.error, battle: json.battle, serverNow: json.serverNow };
+  } catch (err) {
+    return { ok: false, error: formatBackendFetchError(err, 'switching PK side') };
+  }
+}
+
+export async function updatePkBattleSettingsApi(
+  battleId: string,
+  params: { allowSwitchSide: boolean }
+): Promise<{ ok: boolean; error?: string; battle?: PkBattleRecord }> {
+  try {
+    const res = await authFetch(`/api/pk/battles/${encodeURIComponent(battleId)}/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await safeParseJson<{ error?: string; battle?: PkBattleRecord }>(res)) || {};
+    return { ok: res.ok, error: json.error, battle: json.battle };
+  } catch (err) {
+    return { ok: false, error: formatBackendFetchError(err, 'updating PK settings') };
+  }
 }
 
 export async function respondPkInviteApi(
@@ -2307,6 +2440,46 @@ export async function sendPkGiftApi(params: {
     battle: json.battle,
     duplicate: json.duplicate,
   };
+}
+
+export async function sendPkTapScoreApi(
+  battleId: string,
+  team: 'A' | 'B',
+  count = 1,
+  idempotencyKey?: string
+): Promise<{
+  ok: boolean;
+  error?: string;
+  pointsAdded?: number;
+  battle?: PkBattleRecord;
+  duplicate?: boolean;
+}> {
+  const key = idempotencyKey || `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  try {
+    const res = await authFetch(`/api/pk/battles/${encodeURIComponent(battleId)}/tap`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify({ team, count, idempotencyKey: key }),
+    });
+    const json = (await safeParseJson<{
+      error?: string;
+      pointsAdded?: number;
+      battle?: PkBattleRecord;
+      duplicate?: boolean;
+    }>(res)) || {};
+    return {
+      ok: res.ok,
+      error: json.error,
+      pointsAdded: json.pointsAdded,
+      battle: json.battle,
+      duplicate: json.duplicate,
+    };
+  } catch (err) {
+    return { ok: false, error: formatBackendFetchError(err, 'sending PK tap score') };
+  }
 }
 
 export async function sendPkReactionApi(

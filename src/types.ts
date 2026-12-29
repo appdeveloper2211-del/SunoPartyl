@@ -741,6 +741,15 @@ export interface PkTeamGuest {
   connected?: boolean;
 }
 
+export interface PkTapEvent {
+  id: string;
+  team: 'A' | 'B';
+  senderId: string;
+  count: number;
+  pointsAdded: number;
+  timestamp: number;
+}
+
 export interface PkTeamState {
   side: 'A' | 'B';
   streamId: string;
@@ -748,6 +757,8 @@ export interface PkTeamState {
   hostName: string;
   hostAvatar: string;
   score: number;
+  giftScore?: number;
+  tapScore?: number;
   winStreak?: number;
   ready: boolean;
   guests: PkTeamGuest[];
@@ -762,6 +773,10 @@ export interface PkBattleRecord {
   hostB: PkTeamState;
   durationSeconds: number;
   giftMultiplier: number;
+  tapPointsPerTap?: number;
+  visibility?: 'public' | 'private';
+  allowSwitchSide?: boolean;
+  openMatch?: boolean;
   inviteExpiresAt?: number;
   countdownEndsAt?: number;
   startedAt?: number;
@@ -804,6 +819,7 @@ export interface PkSettings {
   defaultDurationSeconds: number;
   allowedDurations: number[];
   giftPointMultiplier: number;
+  tapPointsPerDoubleTap?: number;
   maxGuestsPerTeam: number;
   updatedAt: string;
   updatedBy: string;

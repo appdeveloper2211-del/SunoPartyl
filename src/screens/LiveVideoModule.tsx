@@ -61,17 +61,21 @@ import {
   CoHostGrants,
   createBackendSession,
   createOwnLiveStreamWithStatus,
+  createOpenPkMatchApi,
   dispatchLiveAction,
   endLiveStreamApi,
   endPkBattleApi,
   fetchActiveLiveStreamsMeta,
   fetchActivePkBattlesApi,
   fetchLiveStreamDetailApi,
+  fetchOpenPkMatchesApi,
   fetchPkConfigApi,
   fetchPkOpponentsApi,
   heartbeatLiveStreamApi,
   joinLiveStreamWithStatusApi,
+  joinOpenPkMatchApi,
   leaveLiveStreamApi,
+  randomPkMatchApi,
   rematchPkBattleApi,
   reportPkBattleApi,
   respondPkInviteApi,
@@ -80,9 +84,11 @@ import {
   sendBeaconLeaveLive,
   sendPkGiftApi,
   sendPkInviteApi,
-  sendPkReactionApi,
+  sendPkTapScoreApi,
   ServerLiveStream,
   ServerUserProfile,
+  switchPkSideApi,
+  updatePkBattleSettingsApi,
   submitReportApi,
   subscribeRealtimeEvents,
   SystemRole,
@@ -1074,13 +1080,9 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   const [pkResultBattle, setPkResultBattle] = useState<PkBattleRecord | null>(null);
   const [pkInviteOpen, setPkInviteOpen] = useState(false);
   const [pkOpponents, setPkOpponents] = useState<PkOpponentCandidate[]>([]);
+  const [pkOpenMatches, setPkOpenMatches] = useState<PkBattleRecord[]>([]);
   const [pkOpponentsLoading, setPkOpponentsLoading] = useState(false);
   const [pkLastGiftBurst, setPkLastGiftBurst] = useState<PkGiftEvent | null>(null);
-  const [pkReactionBurst, setPkReactionBurst] = useState<{
-    id: number;
-    team: 'A' | 'B';
-    count: number;
-  } | null>(null);
   const [pkRematchBusy, setPkRematchBusy] = useState(false);
   const [giftTargetTeam, setGiftTargetTeam] = useState<'A' | 'B'>('A');
   const [giftRecipient, setGiftRecipient] = useState<{ userId: string; name: string } | null>(null);
@@ -1130,7 +1132,10 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   const [toast, setToast] = useState<string | null>(null);
   const activeGifts = giftsCatalog && giftsCatalog.length > 0 ? giftsCatalog : STORE_GIFTS;
   const isPkStageVisible = Boolean(
-    pkBattle && (pkBattle.status === 'countdown' || pkBattle.status === 'active')
+    pkBattle &&
+      (pkBattle.status === 'countdown' ||
+        pkBattle.status === 'active' ||
+        (pkBattle.status === 'pending' && pkBattle.openMatch))
   );
   const displayedArFilter = filterSheetTab ? previewFilter ?? activeFilter : activeFilter;
 
@@ -1358,16 +1363,6 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
           if (data?.giftEvent) {
             setPkLastGiftBurst(data.giftEvent as PkGiftEvent);
           }
-          if (data?.reaction && typeof data.reaction === 'object') {
-            const r = data.reaction as { team?: 'A' | 'B'; count?: number };
-            if (r.team === 'A' || r.team === 'B') {
-              setPkReactionBurst({
-                id: Date.now() + Math.random(),
-                team: r.team,
-                count: Number(r.count || 1),
-              });
-            }
-          }
         }
       },
     });
@@ -1380,11 +1375,15 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
 
   const loadPkOpponents = useCallback(async (q = '') => {
     setPkOpponentsLoading(true);
-    const res = await fetchPkOpponentsApi(q);
+    const [res, openList] = await Promise.all([
+      fetchPkOpponentsApi(q),
+      fetchOpenPkMatchesApi(),
+    ]);
     setPkOpponentsLoading(false);
     setPkOpponents(
       res.opponents.filter((o) => o.streamId !== stream.backendStreamId)
     );
+    setPkOpenMatches(openList);
   }, [stream.backendStreamId]);
 
   // Subscribe to SSE real-time stream updates + fallback poll + 15s heartbeat + reliable viewer leave cleanup
@@ -1942,7 +1941,6 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             localAvatarFallback={hostAvatar || stream.thumbnail}
             cameraOn={cameraOn}
             lastGiftBurst={pkLastGiftBurst}
-            remoteReactionBurst={pkReactionBurst}
             onSendGiftToTeam={(team, recipientUserId, recipientName) => {
               setGiftTargetTeam(team);
               setGiftRecipient(
@@ -1952,8 +1950,45 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               );
               setActiveSheet('gifts');
             }}
-            onReactToTeam={(team, count = 1) => {
-              void sendPkReactionApi(pkBattle.id, team, count);
+            onTapScore={(team, count) => {
+              void sendPkTapScoreApi(pkBattle.id, team, count).then((res) => {
+                if (res.ok && res.battle) {
+                  applyPkRecord(res.battle);
+                }
+              });
+            }}
+            onSwitchSide={async () => {
+              const res = await switchPkSideApi(pkBattle.id);
+              if (!res.ok) {
+                notify(res.error || 'Could not switch side');
+                return;
+              }
+              if (res.battle) {
+                applyPkRecord(res.battle, res.serverNow);
+                notify('Switched team side!');
+              }
+            }}
+            onToggleAllowSwitchSide={async (allowed) => {
+              const res = await updatePkBattleSettingsApi(pkBattle.id, {
+                allowSwitchSide: allowed,
+              });
+              if (!res.ok) {
+                notify(res.error || 'Could not update match rule');
+                return;
+              }
+              if (res.battle) {
+                applyPkRecord(res.battle);
+                notify(allowed ? 'Switch Side unlocked' : 'Switch Side locked');
+              }
+            }}
+            onCancelOpenMatch={async () => {
+              const res = await respondPkInviteApi(pkBattle.id, 'cancel');
+              if (!res.ok) {
+                notify(res.error || 'Could not cancel match');
+                return;
+              }
+              setPkBattle(null);
+              notify('Open PK match cancelled');
             }}
             onSyncBattle={() => {
               void syncActivePk();
@@ -3134,20 +3169,30 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         />
       )}
 
-      {/* PK INVITE SHEET (Host selects mode, duration, opponent) */}
+      {/* PK INVITE SHEET (Host starts open match, random match, or invites opponent) */}
       {pkInviteOpen && isHost && (
         <PkInviteSheet
+          currentUserId={effectiveUserId}
           opponents={pkOpponents}
+          openMatches={pkOpenMatches}
           loading={pkOpponentsLoading}
           pendingBattle={pkBattle?.status === 'pending' ? pkBattle : null}
           settings={pkSettings}
           onSearch={(q) => void loadPkOpponents(q)}
-          onSendInvite={async (opponentStreamId, mode: PkBattleMode, durationSeconds: number) => {
+          onSendInvite={async (
+            opponentStreamId,
+            mode: PkBattleMode,
+            durationSeconds: number,
+            visibility: 'public' | 'private',
+            allowSwitchSide: boolean
+          ) => {
             const res = await sendPkInviteApi({
               streamId: stream.backendStreamId,
               opponentStreamId,
               mode,
               durationSeconds,
+              visibility,
+              allowSwitchSide,
             });
             if (!res.ok) {
               notify(res.error || 'Could not send PK invitation');
@@ -3156,6 +3201,67 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             if (res.battle) {
               applyPkRecord(res.battle, res.serverNow);
               notify('PK invitation sent!');
+            }
+          }}
+          onStartOpenMatch={async (
+            mode: PkBattleMode,
+            durationSeconds: number,
+            visibility: 'public' | 'private',
+            allowSwitchSide: boolean
+          ) => {
+            const res = await createOpenPkMatchApi({
+              streamId: stream.backendStreamId,
+              mode,
+              durationSeconds,
+              visibility,
+              allowSwitchSide,
+            });
+            if (!res.ok) {
+              notify(res.error || 'Could not start open PK match');
+              return;
+            }
+            if (res.battle) {
+              setPkInviteOpen(false);
+              applyPkRecord(res.battle, res.serverNow);
+              notify('Waiting for an opponent to join...');
+            }
+          }}
+          onJoinOpenMatch={async (battleId) => {
+            const res = await joinOpenPkMatchApi(battleId, stream.backendStreamId);
+            if (!res.ok) {
+              notify(res.error || 'Could not join PK match');
+              void loadPkOpponents('');
+              return;
+            }
+            if (res.battle) {
+              setPkInviteOpen(false);
+              applyPkRecord(res.battle, res.serverNow);
+              notify('Joined PK Battle!');
+            }
+          }}
+          onRandomMatch={async (
+            mode: PkBattleMode,
+            durationSeconds: number,
+            allowSwitchSide: boolean
+          ) => {
+            const res = await randomPkMatchApi({
+              streamId: stream.backendStreamId,
+              mode,
+              durationSeconds,
+              allowSwitchSide,
+            });
+            if (!res.ok) {
+              notify(res.error || 'No eligible opponent live right now');
+              return;
+            }
+            if (res.battle) {
+              setPkInviteOpen(false);
+              applyPkRecord(res.battle, res.serverNow);
+              notify(
+                res.matched === 'joined_open'
+                  ? 'Matched with an open PK battle!'
+                  : 'Random PK challenge sent!'
+              );
             }
           }}
           onCancelInvite={async (battleId) => {

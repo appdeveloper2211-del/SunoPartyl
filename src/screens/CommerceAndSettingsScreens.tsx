@@ -55,6 +55,7 @@ import { updatePrivacySettingsInFirestore } from '../services/firebaseDataServic
 import { useTheme } from '../theme/ThemeContext';
 import { getThemeDefinition, VIDMATE_THEMES } from '../theme/themes';
 import { PkAdminPanel } from '../components/PkAdminPanel';
+import { AdminPanelScreen } from './AdminPanelScreen';
 
 const VALID_ARTS = new Set<GiftArtId>(['rose', 'car', 'castle', 'wings', 'lion', 'heart', 'box']);
 
@@ -743,6 +744,7 @@ export const SettingsScreen: React.FC<{
   const [activeItem, setActiveItem] = useState<string | null>(null);
   const [showThemePicker, setShowThemePicker] = useState(false);
   const [showPkAdmin, setShowPkAdmin] = useState(false);
+  const [showFullAdmin, setShowFullAdmin] = useState(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const isSuperAdmin =
     (auth.currentUser?.email || '').toLowerCase() === 'appdeveloper2211@gmail.com';
@@ -863,26 +865,49 @@ export const SettingsScreen: React.FC<{
         </div>
 
         {isSuperAdmin && (
-          <button
-            type="button"
-            onClick={() => setShowPkAdmin(true)}
-            className="w-full rounded-2xl px-4 py-3 flex items-center justify-between bg-gradient-to-r from-blue-600/20 to-purple-600/25 border border-purple-500/45 hover:brightness-110 transition-all"
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white shrink-0">
-                <Swords className="w-4 h-4" />
-              </div>
-              <div className="text-left">
-                <div className="text-[13px] font-bold text-slate-900 dark:text-white">
-                  Sunoparty Admin: PK & Filters
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => setShowFullAdmin(true)}
+              className="w-full rounded-2xl px-4 py-3 flex items-center justify-between bg-gradient-to-r from-[#E50914]/25 via-amber-500/20 to-[#0077FF]/25 border border-[#F5B82E]/55 hover:brightness-110 transition-all"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-full vm-gloss-gold flex items-center justify-center text-[#1A0904] shrink-0">
+                  <Shield className="w-4 h-4" />
                 </div>
-                <div className="text-[10px] text-slate-600 dark:text-purple-200/80">
-                  Manage active battles, rules, reports & AR catalog
+                <div className="text-left">
+                  <div className="text-[13px] font-bold text-slate-900 dark:text-white">
+                    Sunoparty Super Admin Panel
+                  </div>
+                  <div className="text-[10px] text-slate-600 dark:text-[#FFE07D]/85">
+                    Users, live rooms, coins, gifts, store, reports & settings
+                  </div>
                 </div>
               </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-purple-400" />
-          </button>
+              <ChevronRight className="w-4 h-4 text-[#F5B82E]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowPkAdmin(true)}
+              className="w-full rounded-2xl px-4 py-3 flex items-center justify-between bg-gradient-to-r from-blue-600/20 to-purple-600/25 border border-purple-500/45 hover:brightness-110 transition-all"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white shrink-0">
+                  <Swords className="w-4 h-4" />
+                </div>
+                <div className="text-left">
+                  <div className="text-[13px] font-bold text-slate-900 dark:text-white">
+                    Sunoparty Admin: PK & Filters
+                  </div>
+                  <div className="text-[10px] text-slate-600 dark:text-purple-200/80">
+                    Manage active battles, rules, reports & AR catalog
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-purple-400" />
+            </button>
+          </div>
         )}
 
         {/* App Theme (10 Themes) Picker */}
@@ -958,6 +983,12 @@ export const SettingsScreen: React.FC<{
         </div>
       </div>
 
+      {showFullAdmin && (
+        <AdminPanelScreen
+          onClose={() => setShowFullAdmin(false)}
+          onNavigate={onNavigate}
+        />
+      )}
       {showPkAdmin && <PkAdminPanel onClose={() => setShowPkAdmin(false)} />}
 
       {/* 10-Theme Picker Modal */}
