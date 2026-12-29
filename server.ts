@@ -2026,7 +2026,6 @@ export function createApp(options: CreateAppOptions = {}) {
     normalizeOrigin(process.env.APP_URL),
     process.env.RAILWAY_PUBLIC_DOMAIN ? normalizeOrigin(`https://${process.env.RAILWAY_PUBLIC_DOMAIN}`) : '',
     'https://sunoparty-appdeveloper2211-del.vercel.app',
-    'https://lenzo-party-admin-zas1vg.v2.appdeploy.ai',
     'https://vidmate-mauve.vercel.app',
     'https://localhost',
     'capacitor://localhost',
@@ -4704,23 +4703,6 @@ export function createApp(options: CreateAppOptions = {}) {
       userId: session.userId,
       email: session.email,
       emailVerified: true,
-    });
-  });
-
-  app.get('/api/admin/firebase-status', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
-    res.json({
-      ok: true,
-      firebase: {
-        connected: firebaseAdminReady,
-        projectId: process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0373679490',
-        databaseId: process.env.FIRESTORE_DATABASE_ID || 'ai-studio-vidmatelivedesig-22eb7ab2-aecf-4f31-bc8b-50b2621afaa4',
-      },
-      backend: {
-        ok: true,
-        agoraConfigured: Boolean(process.env.AGORA_APP_ID && process.env.AGORA_APP_CERTIFICATE),
-        persistenceConfigured: Boolean(persistencePath),
-        sseConnectedClients: sseClients.size,
-      },
     });
   });
 
