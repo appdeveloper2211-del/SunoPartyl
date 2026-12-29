@@ -2026,6 +2026,7 @@ export function createApp(options: CreateAppOptions = {}) {
     normalizeOrigin(process.env.APP_URL),
     process.env.RAILWAY_PUBLIC_DOMAIN ? normalizeOrigin(`https://${process.env.RAILWAY_PUBLIC_DOMAIN}`) : '',
     'https://sunoparty-appdeveloper2211-del.vercel.app',
+    'https://sunoparty-admin.netlify.app',
     'https://vidmate-mauve.vercel.app',
     'https://localhost',
     'capacitor://localhost',
